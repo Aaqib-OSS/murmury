@@ -442,7 +442,7 @@ def test_text_file_with_utf8_bom_drops_the_bom(tmp_path):
 
 
 def test_text_file_with_bytes_undefined_in_cp1252_still_loads(tmp_path):
-    notes = tmp_path / "export.csv"
+    notes = tmp_path / "export.txt"
     notes.write_bytes(b"id;name\n1;Caf\xe9 \x81\n")
 
     [source] = load([notes])
@@ -554,7 +554,7 @@ def test_load_mixed_case_pptx_extension_uses_pptx_reader(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize(
     "filename",
-    ["notes.md", "data.csv", "README"],
+    ["notes.md", "notes.txt", "README"],
 )
 def test_load_text_extensions_use_text_reader(tmp_path, filename):
     path = tmp_path / filename

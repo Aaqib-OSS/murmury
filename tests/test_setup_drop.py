@@ -3,7 +3,9 @@ import os
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
+from PySide6.QtGui import QDropEvent
+from PySide6.QtWidgets import QApplication, QFileDialog
 
 from copilot import theme
 from copilot.setup import SetupDialog, settings_store
@@ -86,6 +88,38 @@ def test_only_supported_files_show_no_warning(dialog, tmp_path):
 
     assert dialog.paths() == [str(pdf), str(markdown)]
     assert dialog.left_out_label.text() == ""
+    assert dialog.left_out_label.isHidden()
+
+
+def test_drop_accepts_csv(dialog, tmp_path):
+    path = tmp_path / "plans.csv"
+    path.write_text("Company,Plan\nAcme,Pro\n", encoding="utf-8")
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(path))])
+    event = QDropEvent(
+        QPointF(), Qt.DropAction.CopyAction, mime,
+        Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+    )
+
+    dialog.dropEvent(event)
+
+    assert dialog.paths() == [str(path)]
+    assert dialog.left_out_label.isHidden()
+
+
+def test_file_picker_offers_and_accepts_csv(dialog, tmp_path, monkeypatch):
+    path = tmp_path / "plans.csv"
+    path.write_text("Company,Plan\nAcme,Pro\n", encoding="utf-8")
+
+    def select_csv(_parent, _caption, _directory, name_filter):
+        assert "*.csv" in name_filter
+        return [str(path)], name_filter
+
+    monkeypatch.setattr(QFileDialog, "getOpenFileNames", select_csv)
+
+    dialog.add_files()
+
+    assert dialog.paths() == [str(path)]
     assert dialog.left_out_label.isHidden()
 
 
