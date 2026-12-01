@@ -150,6 +150,80 @@ def test_find_section_does_not_confuse_4_with_4_2():
     assert find_section("§4", "notes.md", NOTES)[2]
 
 
+UNDERLINED = """Pricing
+=======
+
+Three tiers.
+
+Enterprise plan
+---------------
+
+Custom contracts.
+
+## Support
+
+Email only.
+
+---
+
+Terms
+=====
+
+Net 30.
+
+```
+Not a heading
+---
+```
+"""
+
+
+def underlined(tag):
+    start, end, message = find_section(tag, "notes.md", UNDERLINED)
+    return UNDERLINED[start:end], message
+
+
+def test_headings_finds_underlined_titles_with_their_level_and_title_line():
+    found = headings(UNDERLINED)
+    assert [(level, title) for _, level, title in found] == [
+        (1, "Pricing"), (2, "Enterprise plan"), (2, "Support"), (1, "Terms")]
+    assert [UNDERLINED[offset:].split("\n")[0] for offset, _, _ in found] == [
+        "Pricing", "Enterprise plan", "## Support", "Terms"]
+
+
+def test_headings_treats_a_dash_line_after_an_empty_line_as_a_divider():
+    assert headings("Intro.\n\n---\n\nMore.\n") == []
+
+
+def test_headings_ignores_underlines_inside_code_blocks():
+    assert headings("```\nNot a heading\n---\n===\n```\n") == []
+
+
+def test_headings_reads_underlines_in_windows_line_endings():
+    assert headings("Pricing\r\n=======\r\n\r\nText.\r\n") == [(0, 1, "Pricing")]
+
+
+def test_find_section_of_an_underlined_heading_includes_its_subsections():
+    text, message = underlined("Pricing")
+    assert text.startswith("Pricing\n=======\n")
+    assert "Custom contracts." in text and "Email only." in text
+    assert "Terms" not in text
+    assert message is None
+
+
+def test_find_section_of_an_underlined_subsection_stops_at_a_mixed_heading_of_the_same_level():
+    text, _ = underlined("Enterprise plan")
+    assert text.startswith("Enterprise plan\n---")
+    assert "Custom contracts." in text
+    assert "Support" not in text
+
+
+def test_find_section_of_a_hash_heading_stops_at_an_underlined_heading_above_it():
+    text, _ = underlined("Support")
+    assert text.startswith("## Support")
+    assert "Terms" not in text
+
+
 def highlighted(fact, tag=""):
     start, end, _ = find_section(tag, "notes.md", NOTES)
     found = best_block(fact, NOTES, start, end)

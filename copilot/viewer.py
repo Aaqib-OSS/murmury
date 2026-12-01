@@ -61,20 +61,30 @@ def words(text: str) -> list[str]:
 
 
 HEADING = re.compile(r"(#{1,6})\s+(.+?)\s*#*\s*$")
+UNDERLINE = re.compile(r" {0,3}(=+|-+)[ \t]*$")
 FENCE = ("```", "~~~")
 
 
 def headings(text: str) -> list[tuple[int, int, str]]:
     """The Markdown headings in a text: where each starts (a character offset), its level (1 for #, 2 for ##...)
-    and its title. Lines inside ``` code blocks are not headings, even when they start with #."""
+    and its title. A title underlined with === is level 1, with --- level 2, and starts at the title line; a
+    --- line with no text right above it is a divider. Lines inside ``` code blocks are not headings."""
     found, offset, in_code = [], 0, False
+    title = None  # (offset, text) of the line above, when an underline under it would make it a heading
     for line in text.splitlines(keepends=True):
+        above, title = title, None
         if line.lstrip().startswith(FENCE):
             in_code = not in_code
         elif not in_code:
             match = HEADING.match(line)
+            underline = UNDERLINE.match(line.rstrip("\r\n"))
             if match:
                 found.append((offset, len(match.group(1)), match.group(2)))
+            elif underline:
+                if above:
+                    found.append((above[0], 1 if underline.group(1)[0] == "=" else 2, above[1]))
+            elif line.strip() and not line.startswith(("    ", "\t")):
+                title = (offset, line.strip())
         offset += len(line)
     return found
 
