@@ -59,9 +59,10 @@ recording permission, which is how the app hears the call's audio.
 
 ## Run the app from source on Windows
 
-The setup and document-loading screens can be checked on Windows 11. For live call audio, the
-Windows helper from [PR #87](https://github.com/GianlucaBave/murmury/pull/87) must first be merged
-into `main`. Until then, a successful app launch does not prove that live audio capture works.
+Murmury runs on Windows from source: the setup screen, document loading, transcription with
+faster-whisper, the floating window hidden from screen capture, and the call's audio through the
+Windows helper in `audiotap/windows/main.cpp`, which you build once (below). The end-to-end test in
+a real call is tracked in [#145](https://github.com/GianlucaBave/murmury/issues/145).
 
 You need Windows 11 (or Windows 10 version 2004 or later for window-capture exclusion), Git, [uv](https://docs.astral.sh/uv/),
 and the Microsoft C++ Build Tools with the **Desktop development with C++** workload. Use an
@@ -92,10 +93,9 @@ Create and save a call, then add a PDF, a Word `.docx` file, and a text `.txt` f
 saved call and check that its documents are still listed. These checks exercise setup and material
 loading; they do not prove that call audio is being captured.
 
-### Enable live audio after PR #87 is merged
+### Build the audio helper
 
-Once `audiotap/windows/main.cpp` is present on `main`, build the helper from the x64 Native Tools
-Command Prompt at the repository root:
+Build the helper once, from the x64 Native Tools Command Prompt at the repository root:
 
 ```bat
 cl /O2 /EHsc /std:c++17 audiotap/windows/main.cpp /Fe:audiotap/audiotap.exe ole32.lib winmm.lib
