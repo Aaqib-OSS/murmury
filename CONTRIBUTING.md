@@ -57,6 +57,79 @@ uv run python -m copilot.app
 The first start downloads the speech model (Whisper large-v3-turbo, about 1.6 GB) and macOS asks for screen
 recording permission, which is how the app hears the call's audio.
 
+## Run the app from source on Windows
+
+The setup and document-loading screens can be checked on Windows 11. For live call audio, the
+Windows helper from [PR #87](https://github.com/GianlucaBave/murmury/pull/87) must first be merged
+into `main`. Until then, a successful app launch does not prove that live audio capture works.
+
+You need Windows 11 (or Windows 10 version 2004 or later for window-capture exclusion), Git, [uv](https://docs.astral.sh/uv/),
+and the Microsoft C++ Build Tools with the **Desktop development with C++** workload. Use an
+**x64 Native Tools Command Prompt for Visual Studio** for the helper build step.
+
+Clone the repository and install its platform-specific dependencies from PowerShell:
+
+```powershell
+git clone https://github.com/YOUR-NAME/murmury
+cd murmury
+uv sync
+```
+
+Run the test suite before changing anything:
+
+```powershell
+$env:MURMURY_TEST_SETTINGS = "1"
+uv run --with pytest python -m pytest tests -q
+```
+
+Open the setup screen:
+
+```powershell
+uv run python -m copilot.app
+```
+
+Create and save a call, then add a PDF, a Word `.docx` file, and a text `.txt` file. Reopen the
+saved call and check that its documents are still listed. These checks exercise setup and material
+loading; they do not prove that call audio is being captured.
+
+### Enable live audio after PR #87 is merged
+
+Once `audiotap/windows/main.cpp` is present on `main`, build the helper from the x64 Native Tools
+Command Prompt at the repository root:
+
+```bat
+cl /O2 /EHsc /std:c++17 audiotap/windows/main.cpp /Fe:audiotap/audiotap.exe ole32.lib winmm.lib
+```
+
+Then run the Windows audio-helper check while playing audio through the PC:
+
+```powershell
+uv run --with numpy python scripts/check_audiotap_windows.py
+```
+
+The check writes `audiotap-check.wav`; listen to it to confirm the captured audio and delete it
+afterwards because it contains a recording. Then launch Murmury again with
+`uv run python -m copilot.app` and test with a real call.
+
+### Check that the floating window is hidden
+
+First run the local screenshot check:
+
+```powershell
+uv run --with pillow python scripts/check_hidden_windows.py
+```
+
+Then repeat while sharing the entire screen in Meet, Zoom or Teams, with a second device or account
+watching the call:
+
+```powershell
+uv run --with pillow python scripts/check_hidden_windows.py --hold 120
+```
+
+Confirm from the other device that the Murmury-style test window is absent while the control window
+is visible. The GDI screenshot check alone does not prove that every meeting application's screen
+share path hides the window. Record which meeting app and capture mode you tested.
+
 ## Where things live
 
 | Path | What |

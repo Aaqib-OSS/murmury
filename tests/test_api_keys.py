@@ -72,12 +72,12 @@ def test_env_var_wins_over_keychain_and_preserves_order(monkeypatch):
     assert fake.calls == []
 
 
-def test_keychain_value_returned_and_cached_after_first_read(monkeypatch):
+def test_credential_store_value_returned_and_cached_after_first_read(monkeypatch):
     fake = _fake_keyring({(providers.KEYCHAIN_SERVICE, "openai-api-key"): "sk-from-kc"})
     monkeypatch.setitem(sys.modules, "keyring", fake)
 
-    assert providers.api_key("openai") == ("sk-from-kc", "Keychain")
-    assert providers.api_key("openai") == ("sk-from-kc", "Keychain")
+    assert providers.api_key("openai") == ("sk-from-kc", providers.CREDENTIAL_STORE)
+    assert providers.api_key("openai") == ("sk-from-kc", providers.CREDENTIAL_STORE)
     assert fake.calls == [("get", providers.KEYCHAIN_SERVICE, "openai-api-key")]
 
 
@@ -85,7 +85,7 @@ def test_anthropic_falls_back_to_legacy_call_copilot_keychain_entry(monkeypatch)
     fake = _fake_keyring({("call-copilot", "anthropic-api-key"): "sk-legacy"})
     monkeypatch.setitem(sys.modules, "keyring", fake)
 
-    assert providers.api_key("anthropic") == ("sk-legacy", "Keychain")
+    assert providers.api_key("anthropic") == ("sk-legacy", providers.CREDENTIAL_STORE)
     assert fake.calls == [
         ("get", providers.KEYCHAIN_SERVICE, "anthropic-api-key"),
         ("get", "call-copilot", "anthropic-api-key"),
@@ -115,7 +115,7 @@ def test_save_api_key_stores_and_deletes(monkeypatch):
 
     providers.save_api_key("openai", "sk-saved")
     assert fake.data[(providers.KEYCHAIN_SERVICE, "openai-api-key")] == "sk-saved"
-    assert providers.api_key("openai") == ("sk-saved", "Keychain")
+    assert providers.api_key("openai") == ("sk-saved", providers.CREDENTIAL_STORE)
     assert [c[0] for c in fake.calls] == ["set"]
 
     providers.save_api_key("openai", "")

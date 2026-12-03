@@ -60,17 +60,17 @@ def test_address_empty_keeps_localhost_default():
 @pytest.mark.parametrize(
     "typed",
     [
-        "http://mac-mini.local:11434",
-        "http://mac-mini.local:11434/",
-        "http://mac-mini.local:11434/v1",
-        "http://mac-mini.local:11434/v1/",
-        "  http://mac-mini.local:11434  ",
-        "HTTP://mac-mini.local:11434",
+        "http://ollama-host.local:11434",
+        "http://ollama-host.local:11434/",
+        "http://ollama-host.local:11434/v1",
+        "http://ollama-host.local:11434/v1/",
+        "  http://ollama-host.local:11434  ",
+        "HTTP://ollama-host.local:11434",
     ],
 )
 def test_valid_addresses_all_give_the_same_base_url(typed):
     assert (
-        providers.normalize_address(typed, OLLAMA) == "http://mac-mini.local:11434/v1"
+        providers.normalize_address(typed, OLLAMA) == "http://ollama-host.local:11434/v1"
     )
 
 
@@ -92,13 +92,13 @@ def test_addresses_with_other_hosts_ports_and_https():
 @pytest.mark.parametrize(
     "typed",
     [
-        "mac-mini.local:11434",  # no scheme
-        "ftp://mac-mini.local",
+        "ollama-host.local:11434",  # no scheme
+        "ftp://ollama-host.local",
         "file:///etc/passwd",
         "javascript:alert(1)",
         "http://",
         "http://mac mini.local:11434",
-        "http://mac-mini.local:abc",
+        "http://ollama-host.local:abc",
     ],
 )
 def test_invalid_addresses_are_refused(typed):
@@ -108,13 +108,13 @@ def test_invalid_addresses_are_refused(typed):
 
 def test_only_local_providers_take_an_address():
     openai = providers.provider("openai")
-    assert providers.with_address(openai, "http://mac-mini.local:11434") is openai
+    assert providers.with_address(openai, "http://ollama-host.local:11434") is openai
     anthropic = providers.provider("anthropic")
-    assert providers.with_address(anthropic, "http://mac-mini.local:11434") is anthropic
+    assert providers.with_address(anthropic, "http://ollama-host.local:11434") is anthropic
     ollama = providers.with_address(
-        providers.provider("ollama"), "http://mac-mini.local:11434"
+        providers.provider("ollama"), "http://ollama-host.local:11434"
     )
-    assert ollama.base_url == "http://mac-mini.local:11434/v1"
+    assert ollama.base_url == "http://ollama-host.local:11434/v1"
     assert (
         providers.provider("ollama").base_url == OLLAMA
     )  # the shared definition is not changed
@@ -134,23 +134,23 @@ def test_model_list_comes_from_the_given_address(monkeypatch):
 
     monkeypatch.setattr("openai.OpenAI", lambda **kwargs: Client(**kwargs))
 
-    assert providers.list_models("ollama", address="http://mac-mini.local:11434") == [
+    assert providers.list_models("ollama", address="http://ollama-host.local:11434") == [
         "gemma3:12b"
     ]
-    assert calls["base_url"] == "http://mac-mini.local:11434/v1"
+    assert calls["base_url"] == "http://ollama-host.local:11434/v1"
     assert calls["api_key"] == "local"
     with pytest.raises(ValueError):
-        providers.list_models("ollama", address="ftp://mac-mini.local")
+        providers.list_models("ollama", address="ftp://ollama-host.local")
 
 
 def test_answers_use_the_given_address():
     from copilot.openai_copilot import OpenAICopilot
 
     service = providers.with_address(
-        providers.provider("ollama"), "http://mac-mini.local:11434"
+        providers.provider("ollama"), "http://ollama-host.local:11434"
     )
     copilot = OpenAICopilot("doc", "a call", service, "local", "gemma3:12b")
-    assert str(copilot.client.base_url).rstrip("/") == "http://mac-mini.local:11434/v1"
+    assert str(copilot.client.base_url).rstrip("/") == "http://ollama-host.local:11434/v1"
 
 
 def test_unknown_or_missing_ids_fall_back_to_default():

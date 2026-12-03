@@ -33,7 +33,7 @@ class Provider:
     prefer: tuple[str, ...] = ()         # fallback suggestion: patterns, best first
     hide: tuple[str, ...] = ()           # models that cannot write a chat answer
     options: dict = field(default_factory=dict)  # extra request fields this service accepts
-    key_required: bool = True            # False: a server on this Mac (Ollama, LM Studio), no key
+    key_required: bool = True            # False: a server on this computer (Ollama, LM Studio), no key
 
 
 COMMON_HIDE = (r"embed", r"whisper", r"tts", r"transcribe", r"audio", r"realtime", r"image", r"dall-e",
@@ -83,14 +83,14 @@ def provider(provider_id: str | None) -> Provider:
     return BY_ID.get(provider_id or DEFAULT, BY_ID[DEFAULT])
 
 
-# local servers: Ollama or LM Studio, on this Mac by default, or on another computer you trust
-ADDRESS_ERROR = "Use an address that starts with http:// or https://, like http://mac-mini.local:11434"
+# local servers: Ollama or LM Studio, on this computer by default, or on another computer you trust
+ADDRESS_ERROR = "Use an address that starts with http:// or https://, like http://ollama-host.local:11434"
 
 
 def normalize_address(text: str | None, default: str) -> str:
     """The base address to talk to. Empty gives the default (localhost). Only http:// and https:// are accepted;
-    a trailing slash is dropped and /v1 is added when missing, so http://mac-mini.local:11434 and
-    http://mac-mini.local:11434/v1/ both work. Raises ValueError for anything else."""
+    a trailing slash is dropped and /v1 is added when missing, so http://ollama-host.local:11434 and
+    http://ollama-host.local:11434/v1/ both work. Raises ValueError for anything else."""
     text = (text or "").strip()
     if not text:
         return default
@@ -116,15 +116,16 @@ def with_address(p: Provider, address: str | None) -> Provider:
     return replace(p, base_url=normalize_address(address, p.base_url))
 
 
-# keys: the environment first, then the Keychain (saved on the setup screen)
-KEYCHAIN_SERVICE = "Murmury"
+# API keys: the environment first, then the operating system's credential store (saved on the setup screen)
+KEYCHAIN_SERVICE = "Murmury"  # keep the service name so existing credentials remain available
+CREDENTIAL_STORE = "Credential store"
 
 
 def _account(p: Provider) -> str:
     return f"{p.id}-api-key"
 
 
-_keychain_cache: dict[str, str | None] = {}  # one Keychain read per service per launch: each read can ask macOS
+_keychain_cache: dict[str, str | None] = {}  # one credential-store read per service per launch
 
 
 def api_key(provider_id: str) -> tuple[str | None, str]:
@@ -137,7 +138,7 @@ def api_key(provider_id: str) -> tuple[str | None, str]:
             return os.environ[name], name
     if p.id in _keychain_cache:
         stored = _keychain_cache[p.id]
-        return (stored, "Keychain") if stored else (None, "")
+        return (stored, CREDENTIAL_STORE) if stored else (None, "")
     try:
         import keyring
         stored = keyring.get_password(KEYCHAIN_SERVICE, _account(p))
@@ -146,7 +147,7 @@ def api_key(provider_id: str) -> tuple[str | None, str]:
     except Exception:
         stored = None
     _keychain_cache[p.id] = stored
-    return (stored, "Keychain") if stored else (None, "")
+    return (stored, CREDENTIAL_STORE) if stored else (None, "")
 
 
 def save_api_key(provider_id: str, key: str | None) -> None:

@@ -668,8 +668,8 @@ def main(argv: list[str] | None = None) -> None:
                         help="the AI service whose API key answers (default: as on the setup screen)")
     parser.add_argument("--model", default=None, help="answer model (default: as on the setup screen)")
     parser.add_argument("--address", default=None,
-                        help="Ollama or LM Studio on another computer, e.g. http://mac-mini.local:11434 "
-                             "(default: as on the setup screen, else this Mac)")
+                        help="Ollama or LM Studio on another computer, e.g. http://ollama-host.local:11434 "
+                             "(default: as on the setup screen, else this computer)")
     parser.add_argument("--show-in-screenshots", action="store_true",
                         help="testing only: let screenshots and screen sharing see the window")
     args = parser.parse_args(argv)
@@ -679,12 +679,19 @@ def main(argv: list[str] | None = None) -> None:
     # keep the display awake while the copilot runs: a sleeping display stops the audio capture
     keep_awake()
     app = QApplication(sys.argv)
-    app.setFont(QFont(".AppleSystemUIFont", 13))
+    font = QFont()
+    if sys.platform == "darwin":
+        font.setFamily(".AppleSystemUIFont")
+    elif sys.platform == "win32":
+        font.setFamily("Segoe UI")
+    font.setPointSize(13)
+    app.setFont(font)
     theme.apply_saved()
-    from .setup import REPO_URL
-    menu_bar = QMenuBar()  # no parent: the Mac menu bar, there whenever Murmury is in front
-    star = menu_bar.addMenu("Help").addAction("Star Murmury on GitHub")
-    star.triggered.connect(lambda: QDesktopServices.openUrl(QUrl(REPO_URL)))
+    if sys.platform == "darwin":
+        from .setup import REPO_URL
+        menu_bar = QMenuBar()  # macOS puts the menu bar at the top of the screen
+        star = menu_bar.addMenu("Help").addAction("Star Murmury on GitHub")
+        star.triggered.connect(lambda: QDesktopServices.openUrl(QUrl(REPO_URL)))
     if not args.docs:
         from .setup import SetupDialog
 

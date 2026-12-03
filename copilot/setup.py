@@ -1,7 +1,7 @@
 """The screen before the call: choose the documents, say what the call is, start.
 
 Documents and names to transcribe start empty every time. Only the kind of call, the AI service and model,
-and the prepare choice are remembered (in the macOS preferences), plus the last folder opened.
+and the prepare choice are remembered (in the app's preferences), plus the last folder opened.
 """
 
 from __future__ import annotations
@@ -361,7 +361,7 @@ class Config:
     model: str = "claude-sonnet-5-5"
     style: Style = field(default_factory=Style)
     provider: str = providers.DEFAULT
-    address: str = ""  # Ollama / LM Studio on another computer; empty: this Mac
+    address: str = ""  # Ollama / LM Studio on another computer; empty: this computer
 
 
 def default_provider(settings: QSettings | None = None) -> str:
@@ -427,7 +427,7 @@ TOUR = [
     ("What is the call", "Say who you are talking to and what they will ask, in a sentence or two. "
                          "The clearer this is, the better the answers."),
     ("Your AI", "Pick a service, paste its API key and press List models. Gemini, Groq and OpenRouter have "
-                "free tiers. The key stays in your Mac's Keychain."),
+                "free tiers. The key stays in your operating system's credential store."),
     ("Answer style", "Choose how long answers are and how they sound. Add your own rules under How to answer, "
                      "and watch the preview change as you go."),
     ("Start Listening", "A small window floats over your call and whispers an answer when someone asks you "
@@ -635,7 +635,7 @@ class SetupDialog(QDialog):
         for p in providers.PROVIDERS:
             self.provider.addItem(p.name, p.id)
         self.provider.setToolTip("Answers come from your own account with this service, billed by them, "
-                                 "or from a model you run yourself (Ollama, LM Studio), on this Mac or another computer")
+                                 "or from a model you run yourself (Ollama, LM Studio), on this computer or another computer")
         self.provider.currentIndexChanged.connect(lambda _: self.provider_changed())
         self.backend_hint = ""
         call.add("AI service", self.provider)
@@ -644,10 +644,10 @@ class SetupDialog(QDialog):
         self.conn_label.setWordWrap(True)
         self.key_field = QLineEdit(echoMode=QLineEdit.EchoMode.Password)
         self.key_field.returnPressed.connect(self.save_key)
-        # Ollama / LM Studio: where the server is. Empty means this Mac.
+        # Ollama / LM Studio: where the server is. Empty means this computer.
         self.address_field = QLineEdit()
-        self.address_field.setToolTip("Leave empty for this Mac. To use another computer on your network, enter its "
-                                      "address, like http://mac-mini.local:11434, and press Return")
+        self.address_field.setToolTip("Leave empty to use this computer. To use another computer on your network, enter its "
+                                      "address, like http://ollama-host.local:11434, and press Return")
         self.address_field.returnPressed.connect(self.check_connection)
         self.conn_links: list[QPushButton] = []
         self.conn_box = QWidget()
@@ -1120,7 +1120,7 @@ class SetupDialog(QDialog):
         # measured 8 October 2026 on a 70-page plan: first text 0.64-0.80 s with Claude Sonnet by API
         self.backend_hint = "~0.8 s with Claude Sonnet" if anthropic else p.free
         self.key_field.setPlaceholderText(f"Paste your {p.name.split(' ·')[0]} key ({p.key_hint})")
-        self.address_field.setPlaceholderText(f"This Mac ({p.base_url.removesuffix('/v1')})" if p.base_url else "")
+        self.address_field.setPlaceholderText(f"This computer ({p.base_url.removesuffix('/v1')})" if p.base_url else "")
         self.address_field.setText(str(self.settings.value(f"address_{p.id}") or "") if not p.key_required else "")
         self.prepare_on.setEnabled(anthropic)
         self.prepare_n.setEnabled(anthropic and self.prepare_on.isChecked())
@@ -1179,11 +1179,11 @@ class SetupDialog(QDialog):
         def run() -> None:
             try:
                 models = providers.list_models(p.id, key, address)
-                self.checked.emit(p.id, {"ok": True, "models": models, "keychain": source == "Keychain",
+                self.checked.emit(p.id, {"ok": True, "models": models, "credential_store": source == providers.CREDENTIAL_STORE,
                                          "suggested": providers.suggest(p.id, models)})
             except Exception as error:
                 self.checked.emit(p.id, {"ok": False, "error": type(error).__name__,
-                                         "keychain": source == "Keychain"})
+                                         "credential_store": source == providers.CREDENTIAL_STORE})
         threading.Thread(target=run, daemon=True).start()
 
     def show_check(self, provider_id: str, result: dict) -> None:
@@ -1197,7 +1197,7 @@ class SetupDialog(QDialog):
             message = (f"{name} did not answer: is it running? ({result.get('error', '')[:60]})" if not service.key_required
                        else f"{name} key rejected: {result.get('error', '')[:60]}")
             self.set_connection(message, False,
-                                [("Change", self.remove_key)] if result.get("keychain") else [])
+                                [("Change", self.remove_key)] if result.get("credential_store") else [])
             return
         models, suggested = result.get("models", []), result.get("suggested")
         saved = self.settings.value(f"model_{provider_id}")
@@ -1211,11 +1211,11 @@ class SetupDialog(QDialog):
             message = (f"{name} is available, but it has no chat models" if not service.key_required
                        else f"{name} key works, but it has no chat models")
             self.set_connection(message, False,
-                                [("Change", self.remove_key)] if result.get("keychain") else [])
+                                [("Change", self.remove_key)] if result.get("credential_store") else [])
             return
         status = f"{name} available" if not service.key_required else f"{name} key works"
         self.set_connection(f"{status} · {len(models)} model{'s' if len(models) != 1 else ''}", True,
-                            [("Remove", self.remove_key)] if result.get("keychain") else [])
+                            [("Remove", self.remove_key)] if result.get("credential_store") else [])
 
     def save_key(self) -> None:
         p = providers.provider(self.provider_id())
