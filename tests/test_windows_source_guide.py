@@ -12,7 +12,7 @@ def test_windows_source_run_steps_are_documented():
     assert "uv sync" in guide
     assert "uv run --with pytest python -m pytest tests -q" in guide
     assert "audiotap/windows/main.cpp" in guide
-    assert "PR #87" in guide
+    assert "scripts/check_audiotap_windows.py" in guide
     assert "scripts/check_hidden_windows.py" in guide
     assert "Meet, Zoom or Teams" in guide
 
