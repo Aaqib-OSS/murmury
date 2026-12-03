@@ -123,6 +123,38 @@ def test_file_picker_offers_and_accepts_csv(dialog, tmp_path, monkeypatch):
     assert dialog.left_out_label.isHidden()
 
 
+def test_drop_accepts_tsv(dialog, tmp_path):
+    path = tmp_path / "plans.tsv"
+    path.write_text("Company\tPlan\nAcme\tPro\n", encoding="utf-8")
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(path))])
+    event = QDropEvent(
+        QPointF(), Qt.DropAction.CopyAction, mime,
+        Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+    )
+
+    dialog.dropEvent(event)
+
+    assert dialog.paths() == [str(path)]
+    assert dialog.left_out_label.isHidden()
+
+
+def test_file_picker_offers_and_accepts_tsv(dialog, tmp_path, monkeypatch):
+    path = tmp_path / "plans.tsv"
+    path.write_text("Company\tPlan\nAcme\tPro\n", encoding="utf-8")
+
+    def select_tsv(_parent, _caption, _directory, name_filter):
+        assert "*.tsv" in name_filter
+        return [str(path)], name_filter
+
+    monkeypatch.setattr(QFileDialog, "getOpenFileNames", select_tsv)
+
+    dialog.add_files()
+
+    assert dialog.paths() == [str(path)]
+    assert dialog.left_out_label.isHidden()
+    
+    
 def test_previous_warning_disappears_when_next_selection_is_valid(
     dialog, tmp_path
 ):

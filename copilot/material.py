@@ -212,6 +212,24 @@ def _text(path: Path) -> str:
     return path.read_text(encoding="latin-1")
 
 
+def _delimiter(text: str) -> str:
+    """Pick comma, semicolon or tab from the first line, ignoring quoted text."""
+    
+    counts = {",": 0, ";": 0, "\t": 0}
+    in_quotes = False
+    for char in text:
+        if char == '"':
+            in_quotes = not in_quotes
+        elif char in "\r\n" and not in_quotes:
+            break
+        elif char in counts and not in_quotes:
+            counts[char] += 1
+    best = max(counts, key=counts.get)
+    if counts[best] == 0 or list(counts.values()).count(counts[best]) > 1:
+        return ","
+    return best
+
+
 def _csv(path: Path) -> str:
     """Read CSV rows as spreadsheet-style cell references."""
 
@@ -222,7 +240,10 @@ def _csv(path: Path) -> str:
             letters = chr(ord("A") + remainder) + letters
         return letters
 
-    reader = csv.reader(StringIO(_text(path), newline=""))
+    text = _text(path)
+    delimiter = "\t" if path.suffix.lower() == ".tsv" else _delimiter(text)
+    reader = csv.reader(StringIO(text, newline=""), delimiter=delimiter)
+    
     rows = []
     for row_number, row in enumerate(reader, start=1):
         cells = [
@@ -244,7 +265,7 @@ def load(paths: list[Path]) -> list[Source]:
             kind = "pdf"
         elif suffix in (".xlsx", ".xlsm"):
             kind = "xlsx"
-        elif suffix == ".csv":
+        elif suffix in (".csv", ".tsv"):
             kind = "csv"
         elif suffix == ".docx":
             kind = "docx"

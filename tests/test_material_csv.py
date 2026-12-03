@@ -39,3 +39,48 @@ def test_csv_keeps_cell_coordinates_past_empty_columns(tmp_path):
     [source] = material.load([path])
 
     assert source.text == "A1=00123 | C1=Pro | AA1=Last"
+
+
+def test_semicolon_csv_splits_cells(tmp_path):
+    path = tmp_path / "plans.csv"
+    path.write_text("Company;Plan\nAcme;Pro\n", encoding="utf-8")
+
+    [source] = material.load([path])
+
+    assert source.text == "A1=Company | B1=Plan\nA2=Acme | B2=Pro"
+
+
+def test_tab_separated_csv_splits_cells(tmp_path):
+    path = tmp_path / "plans.csv"
+    path.write_text("Company\tPlan\nAcme\tPro\n", encoding="utf-8")
+
+    [source] = material.load([path])
+
+    assert source.text == "A1=Company | B1=Plan\nA2=Acme | B2=Pro"
+
+
+def test_tsv_file_is_read_as_tab_separated(tmp_path):
+    path = tmp_path / "plans.tsv"
+    path.write_text("Company\tPlan\nAcme\tPro\n", encoding="utf-8")
+
+    [source] = material.load([path])
+
+    assert source.text == "A1=Company | B1=Plan\nA2=Acme | B2=Pro"
+
+
+def test_quoted_semicolon_in_comma_file_stays_one_cell(tmp_path):
+    path = tmp_path / "plans.csv"
+    path.write_text('"Acme; Inc.",Pro\n', encoding="utf-8")
+
+    [source] = material.load([path])
+
+    assert source.text == "A1=Acme; Inc. | B1=Pro"
+
+
+def test_one_column_csv_keeps_one_cell_per_row(tmp_path):
+    path = tmp_path / "companies.csv"
+    path.write_text("Company\nAcme\n", encoding="utf-8")
+
+    [source] = material.load([path])
+
+    assert source.text == "A1=Company\nA2=Acme"
