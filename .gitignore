@@ -4,6 +4,8 @@ __pycache__/
 *.pyc
 .DS_Store
 audiotap/audiotap
+audiotap/audiotap.exe
+audiotap-check.wav
 dist/
 build/
 *.dmg
@@ -21,3 +23,5 @@ scripts/cf
 site/
 docs/content/
 docs/launch-plan.md
+.vscode/
+*.pdb
