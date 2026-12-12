@@ -21,7 +21,7 @@ from PySide6.QtGui import QDesktopServices, QFont, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenuBar, QPushButton,
                                QScrollArea, QSizeGrip, QVBoxLayout, QWidget)
 
-from . import managed, material
+from . import managed, material, mcp_server
 from . import connectors
 from . import providers
 from .answer import PreparedCopilot
@@ -552,6 +552,7 @@ class Window(QWidget):
         for frame, *_ in self.cards.values():
             frame.deleteLater()
         self.cards.clear()
+        mcp_server.CALL.clear()  # other apps lose what the person cleared
 
 
 RUNS: dict[int, int] = {}  # card -> newest run; an older run for the same card stops updating it
@@ -575,14 +576,18 @@ def run_answer(copilot: PreparedCopilot, bridge: Bridge, card: int, line: str, b
         if first is None:
             first = show.at - heard_at
             bridge.card.emit(card, line)
+            mcp_server.CALL.question(card, line)
             ANSWERED.set()
         if show.kind == "prepared":
             bridge.answer.emit(card, show.text)
+            mcp_server.CALL.answer(card, show.text)
         elif show.kind == "live-chunk":
             live += show.text
             bridge.answer.emit(card, live)
+            mcp_server.CALL.answer(card, live)
         elif show.kind == "live-done":
             bridge.answer.emit(card, show.text)
+            mcp_server.CALL.answer(card, show.text, done=True)
             copilot.remember(line, show.text)
             bridge.meta.emit(card, f"{time.strftime('%H:%M')} · first text {first:.2f}s after transcript")
             bridge.timing.emit("Listening · nothing saved")
@@ -658,6 +663,7 @@ def start(copilot_ready: threading.Event, holder: dict, bridge: Bridge, args) ->
         copilot.prepare(copilot.expected_questions(args.prepare))
     holder["copilot"] = copilot
     copilot_ready.set()
+    mcp_server.CALL.ready(service.name.split(" ·")[0], args.model, [source.name for source in sources])
     bridge.status.emit("Loading speech model…")
     before, pending, last_final, card = "", "", 0.0, 0
     listener = StreamingTranscriber("system", vocabulary=args.vocabulary)
@@ -670,10 +676,12 @@ def start(copilot_ready: threading.Event, holder: dict, bridge: Bridge, args) ->
                       else event.text)
             bridge.heard.emit(joined)
             if event.kind == "final":
-                if joined != event.text and card:
+                continued = bool(joined != event.text and card)
+                if continued:
                     line = joined  # same question, continued: same card, answer redone on the whole
                 else:
                     line, before, card = event.text, pending or before, new_card()
+                mcp_server.CALL.heard(line, continued)
                 pending, last_final = line, event.at
                 threading.Thread(target=run_answer, args=(copilot, bridge, card, line, before, event.at),
                                  daemon=True).start()
@@ -708,6 +716,10 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--address", default=None,
                         help="Ollama or LM Studio on another computer, e.g. http://ollama-host.local:11434, or your "
                              "own OpenAI-compatible server (default: as on the setup screen, else this computer)")
+    parser.add_argument("--mcp-server", action="store_true",
+                        help="let other apps on this computer read the call (default: as in the preferences)")
+    parser.add_argument("--mcp-transcript", action="store_true",
+                        help="with --mcp-server: let them read the transcript too")
     parser.add_argument("--show-in-screenshots", action="store_true",
                         help="testing only: let screenshots and screen sharing see the window")
     args = parser.parse_args(argv)
@@ -781,9 +793,30 @@ def main(argv: list[str] | None = None) -> None:
         window.viewer = viewer
     hotkeys = register_global_hotkeys(window, bridge)
     app.aboutToQuit.connect(hotkeys.unregister_all)
+    if server := start_mcp_server(args, bridge):
+        app.aboutToQuit.connect(server.stop)
     threading.Thread(target=start, args=(ready, holder, bridge, args), daemon=True).start()
     app.aboutToQuit.connect(count_answered_call)
     app.exec()
+
+
+def start_mcp_server(args, bridge: Bridge) -> mcp_server.Server | None:
+    """Let other apps on this computer read the call, when the person turned it on and the company allows it."""
+    prefs = settings_store()
+    asked = args.mcp_server or str(prefs.value("mcp_server/enabled", "false")).lower() == "true"
+    transcript = args.mcp_transcript or str(prefs.value("mcp_server/transcript", "false")).lower() == "true"
+    options, why = mcp_server.decide(asked, transcript, managed.load())
+    if options is None:
+        if asked:
+            bridge.status.emit(f"Other apps can't connect: {why}")
+        return None
+    try:
+        server = mcp_server.Server(mcp_server.token() or "", options=options).start()
+    except Exception as error:  # the port is taken, or the credential store refused the token
+        bridge.status.emit(f"Other apps can't connect: {str(error)[:100]}")
+        return None
+    print(f"Murmury: other apps on this computer can connect at {server.url}", file=sys.stderr)
+    return server
 
 
 def bring_to_front() -> None:

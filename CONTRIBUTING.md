@@ -170,6 +170,7 @@ download). The release build comes from the same script, run by the maintainer t
 | `copilot/stt.py` | speech to text: mlx-whisper on macOS, faster-whisper elsewhere |
 | `copilot/material.py` | PDF, Excel and text into one prompt block |
 | `copilot/connectors/` | read-only context connectors and keychain-backed secrets |
+| `copilot/mcp_server.py` | Murmury as an MCP server: other apps on this computer read the call (off by default) |
 | `copilot/pipeline.py` | question check and answer orchestration |
 | `copilot/answer.py` | Anthropic answers, answer style and formats |
 | `copilot/openai_copilot.py` | every OpenAI-format service |
