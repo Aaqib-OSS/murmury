@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import html
+import json
 import re
 import sys
 import threading
@@ -16,7 +17,7 @@ import time
 from pathlib import Path, PurePosixPath
 from urllib.parse import parse_qs, quote, urlsplit
 
-from PySide6.QtCore import QObject, QPoint, QRect, Qt, QUrl, Signal
+from PySide6.QtCore import QObject, QPoint, QRect, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QFont, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit, QMenuBar, QPushButton,
                                QScrollArea, QSizeGrip, QVBoxLayout, QWidget)
@@ -226,6 +227,8 @@ class Bridge(QObject):
     hotkey = Signal(str)  # a global hotkey was pressed: "ask" or "clear"
     sources = Signal(object)  # selected document paths, used to resolve source tags
     loaded = Signal(object)  # the loaded documents (material.Source), in the same order as `sources`
+    access = Signal(str)  # another app asks to read the call (mcp_server.Access): the window asks the person
+    apps = Signal()  # the apps reading the call may have changed
 
 
 class Window(QWidget):
@@ -325,6 +328,19 @@ class Window(QWidget):
         nrow.addWidget(self.notice_dont_show)
         nrow.addWidget(self.notice_close)
         box.addWidget(self.notice)
+        # another app asks to read the call (mcp_server.py). The question sits in this window, which screen sharing
+        # doesn't show; a dialog of its own would be a window the others on the call could see.
+        self.mcp: mcp_server.Server | None = None
+        self.asking: list[str] = []
+        self.access_bar, self.access_text = self.notice_row(("Allow", lambda: self.answer_access(True)),
+                                                            ("Deny", lambda: self.answer_access(False)))
+        box.addWidget(self.access_bar)
+        self.apps_row, self.apps_text = self.notice_row(("Stop", self.stop_apps))
+        box.addWidget(self.apps_row)
+        self.apps_timer = QTimer(self, interval=10_000)  # an app idle for 2 minutes leaves the list
+        self.apps_timer.timeout.connect(self.refresh_apps)
+        bridge.access.connect(self.on_access)
+        bridge.apps.connect(self.refresh_apps)
         self._notice_session_closed = False
         dismissed = settings_store().value("transcription_notice_dismissed") == "true"
         self.notice.setVisible(not dismissed)
@@ -352,6 +368,60 @@ class Window(QWidget):
         bridge.timing.connect(self.set_status)
         bridge.sources.connect(self.set_source_paths)
         bridge.loaded.connect(self.set_loaded)
+
+    def notice_row(self, *buttons) -> tuple[QFrame, QLabel]:
+        """A hidden line in the notice's style: a text and its buttons."""
+        row = QFrame(objectName="notice")
+        line = QHBoxLayout(row)
+        line.setContentsMargins(8, 4, 8, 4)
+        line.setSpacing(6)
+        text = QLabel("", objectName="noticetext", wordWrap=True)
+        line.addWidget(text, 1)
+        for label, action in buttons:
+            button = QPushButton(label, objectName="noticelink")
+            button.setCursor(Qt.CursorShape.PointingHandCursor)
+            button.clicked.connect(action)
+            line.addWidget(button)
+        row.hide()
+        return row, text
+
+    def set_mcp(self, server: mcp_server.Server) -> None:
+        self.mcp = server
+        self.apps_timer.start()
+        self.refresh_apps()
+
+    def on_access(self, app: str) -> None:
+        if app not in self.asking:
+            self.asking.append(app)
+        if self.compact:  # the question must be seen
+            self.toggle_compact()
+        self.show_access()
+
+    def show_access(self) -> None:
+        if self.asking:
+            what = ("the questions, the answers and what is said" if self.mcp and "transcript" in self.mcp.tools
+                    else "the questions and answers")
+            self.access_text.setText(f"{self.asking[0]} wants to read this call: {what}.")
+        self.access_bar.setVisible(bool(self.asking))
+
+    def answer_access(self, allow: bool) -> None:
+        if not self.asking:
+            return
+        app = self.asking.pop(0)
+        if self.mcp and self.mcp.access:
+            self.mcp.access.decide(app, allow)
+        self.show_access()
+        self.refresh_apps()
+
+    def refresh_apps(self) -> None:
+        apps = self.mcp.connected() if self.mcp else []
+        self.apps_text.setText(f"Reading this call: {', '.join(apps)}")
+        self.apps_row.setVisible(bool(apps) and not self.compact)
+
+    def stop_apps(self) -> None:
+        for app in self.mcp.connected() if self.mcp else []:
+            self.mcp.stop_app(app)
+        self.refresh_apps()
 
     def set_source_paths(self, paths: list[Path]) -> None:
         self.source_paths = [Path(path) for path in paths]
@@ -388,6 +458,7 @@ class Window(QWidget):
         dismissed = settings_store().value("transcription_notice_dismissed") == "true"
         for w in (self.heard, self.scroll, self.keys):
             w.setVisible(not self.compact)
+        self.refresh_apps()
         self.notice.setVisible(not self.compact and not self._notice_session_closed and not dismissed)
         if self.compact:
             self.normal_size = self.size()
@@ -794,10 +865,20 @@ def main(argv: list[str] | None = None) -> None:
     hotkeys = register_global_hotkeys(window, bridge)
     app.aboutToQuit.connect(hotkeys.unregister_all)
     if server := start_mcp_server(args, bridge):
+        window.set_mcp(server)
         app.aboutToQuit.connect(server.stop)
     threading.Thread(target=start, args=(ready, holder, bridge, args), daemon=True).start()
     app.aboutToQuit.connect(count_answered_call)
     app.exec()
+
+
+def allowed_apps(prefs) -> list[str]:
+    """The apps the person allowed before, as saved; nothing when the value is missing or not a list of names."""
+    try:
+        apps = json.loads(prefs.value("mcp_server/allowed_apps", "[]") or "[]")
+    except (TypeError, ValueError):
+        return []
+    return [app for app in apps if isinstance(app, str)] if isinstance(apps, list) else []
 
 
 def start_mcp_server(args, bridge: Bridge) -> mcp_server.Server | None:
@@ -810,8 +891,14 @@ def start_mcp_server(args, bridge: Bridge) -> mcp_server.Server | None:
         if asked:
             bridge.status.emit(f"Other apps can't connect: {why}")
         return None
+
+    def remember(apps: set[str]) -> None:  # the apps the person allowed, for the next call; never what they read
+        settings_store().setValue("mcp_server/allowed_apps", json.dumps(sorted(apps)))
+
+    access = mcp_server.Access(allowed_apps(prefs), on_ask=bridge.access.emit, on_change=remember)
     try:
-        server = mcp_server.Server(mcp_server.token() or "", options=options).start()
+        server = mcp_server.Server(mcp_server.token() or "", options=options, access=access,
+                                   on_change=bridge.apps.emit).start()
     except Exception as error:  # the port is taken, or the credential store refused the token
         bridge.status.emit(f"Other apps can't connect: {str(error)[:100]}")
         return None

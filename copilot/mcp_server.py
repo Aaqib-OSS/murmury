@@ -1,12 +1,13 @@
-"""Murmury as an MCP server: other apps on this computer follow the call (issue #196, step 1).
+"""Murmury as an MCP server: other apps on this computer follow the call (issue #196).
 
-Claude Code, Cursor, n8n or a company's own agent connect to http://127.0.0.1:PORT/mcp with a token and read:
+Claude Code, Cursor, n8n or a company's own agent connect to http://127.0.0.1:PORT/mcp with a token and read,
+as tools and as resources they can subscribe to:
 
-  call_status   is a call running, which service and model answer, which documents are loaded
-  questions     the questions heard in this call and Murmury's answers, each with its source tags
-  transcript    the last minutes of the call as text; a separate switch, off by default
+  call_status   murmury://call/status       is a call running, which service and model answer, which documents
+  questions     murmury://call/questions    the questions heard in this call and Murmury's answers, with sources
+  transcript    murmury://call/transcript   the last minutes of the call as text; a separate switch, off by default
 
-All three are read-only. Nothing is saved: the call lives in memory (CallState) and is gone when Murmury closes.
+All of it is read-only. Nothing is saved: the call lives in memory (CallState) and is gone when Murmury closes.
 
 The rules:
 - Off by default. It starts only when the person turns it on (the "mcp_server/enabled" preference, or
@@ -15,10 +16,15 @@ The rules:
   so a web page cannot reach it through DNS rebinding.
 - Every request carries "Authorization: Bearer <token>". The token is made once and kept in the Keychain or
   Windows Credential Manager (service "Murmury", account "mcp-server-token"), never in a file.
+- The first time an app connects, Murmury's window asks the person to allow or deny it (Access). Until they
+  allow it, the app sees the list of tools and nothing of the call. The name is the one the app gives; the token
+  is what keeps other programs out, the question is so the person always knows who is reading.
 - managed.json can also list the tools other apps may use: {"mcp_server": {"tools": ["call_status"]}}.
 
-Transport: Streamable HTTP, answering every request with one JSON body (no event stream yet). Standard library
-only, like mcp_client.py. `python -m copilot.mcp_server config` prints the settings to paste into another app.
+Transport: Streamable HTTP with sessions. Each POST gets one JSON body; a GET opens the session's event stream,
+which carries notifications/resources/updated for the resources the app subscribed to, at most about three times
+a second while an answer streams. Standard library only, like mcp_client.py.
+`python -m copilot.mcp_server config` prints the settings to paste into another app.
 """
 
 from __future__ import annotations
@@ -31,10 +37,10 @@ import sys
 import threading
 import time
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any
+from typing import Any, Callable, Iterable
 from urllib.parse import urlsplit
 
 PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")  # newest first
@@ -45,12 +51,18 @@ TOKEN_ACCOUNT = "mcp-server-token"
 MAX_BODY = 1_000_000            # bytes: a request is a few hundred, this only stops a runaway client
 TRANSCRIPT_MINUTES = 30         # kept in memory, older lines are dropped
 TRANSCRIPT_LINES = 3000
+MAX_SESSIONS = 32               # the oldest goes when a 33rd app connects
+SESSION_IDLE = 3600             # seconds without a request or an open stream before a session ends
+CONNECTED_FOR = 120             # an app that asked something in the last 2 minutes shows as reading the call
+KEEPALIVE = 15                  # seconds between comments on a quiet event stream, to notice a closed app
+COALESCE = 0.3                  # seconds between two notifications on one stream: a streaming answer sends few
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
 REF = re.compile(r"\[([^\]]{1,60})\]\s*$")  # a fact's source tag, as the window reads it (app.REF)
 
 INSTRUCTIONS = ("Murmury listens to the user's call and answers the questions it hears from the user's documents. "
                 "Use call_status to see whether a call is running, questions for the questions and Murmury's "
-                "answers with their sources, and transcript (when the user allows it) for what was said.")
+                "answers with their sources, and transcript (when the user allows it) for what was said. Subscribe "
+                "to murmury://call/questions to hear about each new answer.")
 
 
 def _iso(at: float) -> str:
@@ -76,11 +88,19 @@ class Question:
 
 
 class CallState:
-    """What other apps may read about the call. In memory only; every method is safe from any thread."""
+    """What other apps may read about the call. In memory only; every method is safe from any thread.
+    Each change raises the version of what it changed, and wakes the event streams waiting in wait()."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
+        self._changed = threading.Condition(self._lock)
+        self._versions = {"call_status": 0, "questions": 0, "transcript": 0}
         self.reset()
+
+    def _bump(self, *names: str) -> None:  # with the lock held
+        for name in names:
+            self._versions[name] += 1
+        self._changed.notify_all()
 
     def reset(self) -> None:
         with self._lock:
@@ -91,11 +111,13 @@ class CallState:
             self.documents: list[str] = []
             self._questions: dict[int, Question] = {}
             self._transcript: deque[tuple[float, str]] = deque(maxlen=TRANSCRIPT_LINES)
+            self._bump("call_status", "questions", "transcript")
 
     def ready(self, service: str, model: str, documents: list[str]) -> None:
         with self._lock:
             self.listening, self.started = True, time.time()
             self.service, self.model, self.documents = service, model, list(documents)
+            self._bump("call_status")
 
     def heard(self, line: str, continued: bool = False) -> None:
         """A final line of the call; `continued` replaces the previous line, which it extends."""
@@ -107,24 +129,44 @@ class CallState:
                 self._transcript.append((now, line))
             while self._transcript and self._transcript[0][0] < now - TRANSCRIPT_MINUTES * 60:
                 self._transcript.popleft()
+            self._bump("transcript")
 
     def question(self, number: int, text: str) -> None:
         with self._lock:
             if (q := self._questions.get(number)) is None:
                 self._questions[number] = Question(number, text, time.time())
+                self._bump("questions", "call_status")
             else:
                 q.question, q.done = text, False
+                self._bump("questions")
 
     def answer(self, number: int, text: str, done: bool = False) -> None:
         with self._lock:
             if q := self._questions.get(number):
                 q.answer, q.done = text, done
+                self._bump("questions")
 
     def clear(self) -> None:
         """The person cleared the window: other apps lose the questions and the transcript too."""
         with self._lock:
             self._questions.clear()
             self._transcript.clear()
+            self._bump("questions", "transcript", "call_status")
+
+    def versions(self) -> dict[str, int]:
+        with self._lock:
+            return dict(self._versions)
+
+    def wait(self, seen: dict[str, int], timeout: float) -> dict[str, int]:
+        """Wait until something changed since `seen`, or `timeout` seconds; the versions now."""
+        with self._lock:
+            self._changed.wait_for(lambda: self._versions != seen, timeout)
+            return dict(self._versions)
+
+    def wake(self) -> None:
+        """Wake every waiting stream, so it can see the server stopping or its session gone."""
+        with self._lock:
+            self._changed.notify_all()
 
     def status(self) -> dict:
         with self._lock:
@@ -173,6 +215,13 @@ TOOLS = {
     },
 }
 
+RESOURCES = {  # the same data as the tools, for apps that subscribe instead of asking again
+    "call_status": "murmury://call/status",
+    "questions": "murmury://call/questions",
+    "transcript": "murmury://call/transcript",
+}
+BY_URI = {uri: name for name, uri in RESOURCES.items()}
+
 
 @dataclass(frozen=True)
 class Options:
@@ -191,18 +240,126 @@ def tool_list(options: Options) -> list[dict]:
             for name in options.tool_names()]
 
 
+def resource_list(options: Options) -> list[dict]:
+    return [{"uri": RESOURCES[name], "name": name, "title": TOOLS[name]["title"],
+             "description": TOOLS[name]["description"], "mimeType": "application/json"}
+            for name in options.tool_names()]
+
+
+class Access:
+    """Which apps the person allowed. The first request of an app it does not know asks the person (on_ask);
+    until they answer, a request waits up to `wait` seconds. Allowed apps are remembered (on_change); a denied or
+    stopped one is refused until Murmury restarts. Safe from any thread."""
+
+    def __init__(self, allowed: Iterable[str] = (), on_ask: Callable[[str], None] | None = None,
+                 on_change: Callable[[set[str]], None] | None = None, wait: float = 30):
+        self._lock = threading.Lock()
+        self._decided = threading.Condition(self._lock)
+        self.allowed, self.denied, self.asking = set(allowed), set(), set()
+        self.on_ask, self.on_change, self.wait = on_ask, on_change, wait
+
+    def check(self, app: str, wait: bool = False) -> str:
+        """"allowed", "denied" or "asking"; asks the person the first time, and with `wait` gives them time."""
+        with self._lock:
+            if app in self.allowed:
+                return "allowed"
+            if app in self.denied:
+                return "denied"
+            first = app not in self.asking
+            self.asking.add(app)
+        if first and self.on_ask:
+            self.on_ask(app)
+        if wait:
+            with self._lock:
+                self._decided.wait_for(lambda: app not in self.asking, self.wait)
+            return self.check_quiet(app)
+        return "asking"
+
+    def check_quiet(self, app: str) -> str:
+        """Like check(), without asking the person."""
+        with self._lock:
+            return "allowed" if app in self.allowed else "denied" if app in self.denied else "asking"
+
+    def decide(self, app: str, allow: bool) -> None:
+        with self._lock:
+            self.asking.discard(app)
+            (self.allowed if allow else self.denied).add(app)
+            (self.denied if allow else self.allowed).discard(app)
+            remembered = set(self.allowed)
+            self._decided.notify_all()
+        if self.on_change:
+            self.on_change(remembered)
+
+    def revoke(self, app: str) -> None:
+        """The person pressed Stop: the app is refused from now on, and forgotten as allowed."""
+        self.decide(app, False)
+
+
+@dataclass
+class Session:
+    id: str
+    app: str
+    seen: float
+    subscribed: set[str] = field(default_factory=set)
+    streams: int = 0
+
+
+class Sessions:
+    """The apps connected now, one session per initialize. In memory only."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._by_id: dict[str, Session] = {}
+
+    def new(self, app: str) -> Session:
+        with self._lock:
+            self._expire()
+            while len(self._by_id) >= MAX_SESSIONS:
+                oldest = min(self._by_id.values(), key=lambda s: s.seen)
+                del self._by_id[oldest.id]
+            session = Session(secrets.token_urlsafe(24), app, time.time())
+            self._by_id[session.id] = session
+            return session
+
+    def get(self, session_id: str, touch: bool = True) -> Session | None:
+        with self._lock:
+            session = self._by_id.get(session_id)
+            if session and touch:
+                session.seen = time.time()
+            return session
+
+    def end(self, session_id: str) -> bool:
+        with self._lock:
+            return self._by_id.pop(session_id, None) is not None
+
+    def end_app(self, app: str) -> None:
+        with self._lock:
+            for key in [key for key, s in self._by_id.items() if s.app == app]:
+                del self._by_id[key]
+
+    def _expire(self) -> None:  # with the lock held
+        limit = time.time() - SESSION_IDLE
+        for key in [key for key, s in self._by_id.items() if s.seen < limit and not s.streams]:
+            del self._by_id[key]
+
+    def connected(self, access: Access | None) -> list[str]:
+        """The allowed apps reading the call now: an open stream, or a request in the last 2 minutes."""
+        recent = time.time() - CONNECTED_FOR
+        with self._lock:
+            return sorted({s.app for s in self._by_id.values() if (s.streams or s.seen >= recent)
+                           and (access is None or access.check_quiet(s.app) == "allowed")})
+
+
 class RpcError(Exception):
     def __init__(self, code: int, message: str):
         super().__init__(message)
         self.code = code
 
 
-def _call_tool(name: str, arguments: dict, call: CallState, options: Options) -> Any:
-    if name not in options.tool_names():
-        raise RpcError(-32602, f"Unknown tool: {name}" if name not in TOOLS else
-                       f"{name} is turned off in Murmury")
-    if not isinstance(arguments, dict):
-        raise RpcError(-32602, "arguments must be an object")
+NOT_ALLOWED = -32001  # an application error code: the person has not allowed this app (yet)
+
+
+def _read(name: str, arguments: dict, call: CallState) -> Any:
     if unknown := set(arguments) - set(TOOLS[name]["inputSchema"]["properties"]):
         raise RpcError(-32602, f"unknown argument: {sorted(unknown)[0]}")
     if name == "call_status":
@@ -218,34 +375,79 @@ def _call_tool(name: str, arguments: dict, call: CallState, options: Options) ->
     return {"lines": call.transcript(minutes)}
 
 
-def handle(message: Any, call: CallState = CALL, options: Options = Options()) -> dict | None:
-    """One JSON-RPC message in, the response out; None for a notification or a response, which get no answer."""
+def _allowed(name: str, options: Options) -> None:
+    if name not in options.tool_names():
+        raise RpcError(-32602, f"Unknown tool: {name}" if name not in TOOLS else f"{name} is turned off in Murmury")
+
+
+def _refusal(app: str, state: str) -> str:
+    if state == "denied":
+        return f"The user did not allow {app} to read this call in Murmury."
+    return f"Waiting for the user to allow {app} in Murmury's window. Ask them to click Allow, then try again."
+
+
+def handle(message: Any, call: CallState = CALL, options: Options = Options(), *,
+           app: str = "", access: Access | None = None, session: Session | None = None) -> dict | None:
+    """One JSON-RPC message in, the response out; None for a notification or a response, which get no answer.
+    Without `access` every app is allowed (tests); with it, the call's data waits for the person's answer."""
     if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
         return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid request"}}
     if "method" not in message or "id" not in message:
         return None
     request_id, method, params = message["id"], message["method"], message.get("params") or {}
+    state = lambda: access.check(app, wait=True) if access else "allowed"
     try:
         if not isinstance(params, dict):
             raise RpcError(-32602, "params must be an object")
         if method == "initialize":
             asked = params.get("protocolVersion")
             result: Any = {"protocolVersion": asked if asked in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0],
-                           "capabilities": {"tools": {"listChanged": False}},
+                           "capabilities": {"tools": {"listChanged": False},
+                                            "resources": {"subscribe": True, "listChanged": False}},
                            "serverInfo": SERVER_INFO, "instructions": INSTRUCTIONS}
         elif method == "ping":
             result = {}
         elif method == "tools/list":
             result = {"tools": tool_list(options)}
         elif method == "tools/call":
-            data = _call_tool(str(params.get("name")), params.get("arguments") or {}, call, options)
-            result = {"content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}],
-                      "structuredContent": data, "isError": False}
+            name, arguments = str(params.get("name")), params.get("arguments") or {}
+            _allowed(name, options)
+            if not isinstance(arguments, dict):
+                raise RpcError(-32602, "arguments must be an object")
+            if (now := state()) != "allowed":
+                result = {"content": [{"type": "text", "text": _refusal(app, now)}], "isError": True}
+            else:
+                data = _read(name, arguments, call)
+                result = {"content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}],
+                          "structuredContent": data, "isError": False}
+        elif method == "resources/list":
+            result = {"resources": resource_list(options)}
+        elif method == "resources/templates/list":
+            result = {"resourceTemplates": []}
+        elif method in ("resources/read", "resources/subscribe", "resources/unsubscribe"):
+            uri = params.get("uri")
+            if uri not in BY_URI or BY_URI[uri] not in options.tool_names():
+                raise RpcError(-32002, f"Resource not found: {uri}")
+            if method != "resources/unsubscribe" and (now := state()) != "allowed":
+                raise RpcError(NOT_ALLOWED, _refusal(app, now))
+            if method == "resources/read":
+                data = _read(BY_URI[uri], {}, call)
+                result = {"contents": [{"uri": uri, "mimeType": "application/json",
+                                        "text": json.dumps(data, ensure_ascii=False)}]}
+            elif session is None:
+                raise RpcError(-32600, "subscriptions need a session: send initialize first")
+            else:
+                (session.subscribed.add if method == "resources/subscribe" else session.subscribed.discard)(uri)
+                result = {}
         else:
             raise RpcError(-32601, f"Method not found: {method}")
     except RpcError as error:
         return {"jsonrpc": "2.0", "id": request_id, "error": {"code": error.code, "message": str(error)}}
     return {"jsonrpc": "2.0", "id": request_id, "result": result}
+
+
+KNOWN = {"initialize", "ping", "tools/list", "tools/call", "resources/list", "resources/templates/list",
+         "resources/read", "resources/subscribe", "resources/unsubscribe"}
 
 
 def _local(value: str | None) -> bool:
@@ -255,6 +457,12 @@ def _local(value: str | None) -> bool:
         return True
     host = urlsplit(value if "//" in value else f"//{value}").hostname
     return host in LOCAL_HOSTS
+
+
+def _app_name(message: dict) -> str:
+    info = (message.get("params") or {}).get("clientInfo") or {}
+    name = str(info.get("title") or info.get("name") or "").strip()
+    return name[:60] or "An app"
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -291,6 +499,20 @@ class _Handler(BaseHTTPRequestHandler):
         # would stop them (measured with Claude Code 2.1.330); the version that counts is the one initialize agreed.
         return False
 
+    def _session(self, required: bool) -> tuple[bool, Session | None]:
+        """(go on, session): a missing session id is refused when `required`, an unknown one always (404 tells
+        the app to initialize again)."""
+        session_id = self.headers.get("Mcp-Session-Id")
+        if session_id is None:
+            if required:
+                self._send(400, {"error": "Mcp-Session-Id needed: send initialize first"})
+            return not required, None
+        session = self.server.sessions.get(session_id)
+        if session is None:
+            self._send(404, {"error": "unknown or ended session: send initialize again"})
+            return False, None
+        return True, session
+
     def do_POST(self) -> None:
         if self._refused():
             return
@@ -310,37 +532,114 @@ class _Handler(BaseHTTPRequestHandler):
         if isinstance(message, list):  # batches left the protocol in 2025-06-18
             self._send(400, {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Batches are not supported"}})
             return
-        response = handle(message, self.server.call, self.server.options)
+        method = message.get("method") if isinstance(message, dict) else None
+        server = self.server
+        if method == "initialize":
+            app = _app_name(message)
+            response = handle(message, server.call, server.options, app=app, access=server.access)
+            if response and "result" in response:
+                session = server.sessions.new(app)
+                if server.access:
+                    server.access.check(app)  # ask the person now, while the app is still starting
+                self._send(200, response, {"Mcp-Session-Id": session.id})
+                server.changed()
+            else:
+                self._send(200, response)
+            return
+        # an unknown method needs no session, so a newer client's probe gets "method not found" and falls back
+        go, session = self._session(required=method in KNOWN or (isinstance(method, str) and method.startswith("notifications/")))
+        if not go:
+            return
+        response = handle(message, server.call, server.options, app=session.app if session else "An app",
+                          access=server.access if session else None, session=session)
         if response is None:
             self._send(202)
         else:
             self._send(200, response)
 
-    def do_GET(self) -> None:  # no event stream yet: the client then only uses POST, as the protocol allows
-        if not self._refused():
-            self._send(405, {"error": "use POST"}, {"Allow": "POST"})
+    def do_GET(self) -> None:
+        """The session's event stream: notifications/resources/updated for what the app subscribed to."""
+        if self._refused():
+            return
+        if "text/event-stream" not in self.headers.get("Accept", ""):
+            self._send(405, {"error": "GET opens an event stream: send Accept: text/event-stream"}, {"Allow": "POST"})
+            return
+        go, session = self._session(required=True)
+        if not go or session is None:
+            return
+        server = self.server
+        if session.streams:
+            self._send(409, {"error": "this session already has an event stream open"})
+            return
+        session.streams += 1
+        server.changed()
+        self.close_connection = True
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.end_headers()
+            self.wfile.write(b": connected\n\n")
+            self.wfile.flush()
+            seen = server.call.versions()
+            while not server.stopping.is_set() and server.sessions.get(session.id, touch=False) is session:
+                now = server.call.wait(seen, KEEPALIVE)
+                if server.stopping.is_set() or server.sessions.get(session.id, touch=False) is not session:
+                    break
+                allowed = server.access is None or server.access.check_quiet(session.app) == "allowed"
+                changed = [RESOURCES[name] for name in server.options.tool_names()
+                           if now[name] != seen[name] and RESOURCES[name] in session.subscribed] if allowed else []
+                seen = now
+                for uri in changed:
+                    note = {"jsonrpc": "2.0", "method": "notifications/resources/updated", "params": {"uri": uri}}
+                    self.wfile.write(f"event: message\ndata: {json.dumps(note)}\n\n".encode())
+                if not changed:
+                    self.wfile.write(b": keepalive\n\n")
+                self.wfile.flush()
+                server.stopping.wait(COALESCE)  # the chunks of a streaming answer arrive as one notification
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass  # the app closed the stream
+        finally:
+            session.streams -= 1
+            server.changed()
 
-    def do_DELETE(self) -> None:  # sessions are not used, so there is none to end
-        if not self._refused():
-            self._send(405, {"error": "use POST"}, {"Allow": "POST"})
+    def do_DELETE(self) -> None:
+        """The app ends its session."""
+        if self._refused():
+            return
+        go, session = self._session(required=True)
+        if go and session is not None:
+            self.server.sessions.end(session.id)
+            self.server.call.wake()
+            self.server.changed()
+            self._send(200, {})
 
 
 class _HTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = False  # never share the port with another program
 
-    def __init__(self, port: int, token: str, call: CallState, options: Options):
-        self.token, self.call, self.options = token, call, options
+    def __init__(self, port: int, token: str, call: CallState, options: Options, access: Access | None,
+                 on_change: Callable[[], None] | None):
+        self.token, self.call, self.options, self.access = token, call, options, access
+        self.sessions, self.stopping, self._on_change = Sessions(), threading.Event(), on_change
         super().__init__(("127.0.0.1", port), _Handler)
+
+    def changed(self) -> None:
+        if self._on_change:
+            self._on_change()
 
 
 class Server:
-    """The running server; port 0 picks a free one (tests)."""
+    """The running server; port 0 picks a free one (tests). `on_change` is called (from any thread) when the
+    apps reading the call may have changed: the window then asks connected()."""
 
-    def __init__(self, token: str, port: int = DEFAULT_PORT, call: CallState = CALL, options: Options = Options()):
+    def __init__(self, token: str, port: int = DEFAULT_PORT, call: CallState = CALL, options: Options = Options(),
+                 access: Access | None = None, on_change: Callable[[], None] | None = None):
         if len(token) < 16:
             raise ValueError("the token must be at least 16 characters")
-        self._http = _HTTPServer(port, token, call, options)
+        self.access, self.tools = access, options.tool_names()
+        self._http = _HTTPServer(port, token, call, options, access, on_change)
         self.port = self._http.server_address[1]
         self.url = f"http://127.0.0.1:{self.port}/mcp"
         self._thread = threading.Thread(target=self._http.serve_forever, name="murmury-mcp-server", daemon=True)
@@ -349,7 +648,21 @@ class Server:
         self._thread.start()
         return self
 
+    def connected(self) -> list[str]:
+        """The apps the person allowed that are reading the call now."""
+        return self._http.sessions.connected(self.access)
+
+    def stop_app(self, app: str) -> None:
+        """Stop pressed: the app is refused from now on and its sessions end, closing its event stream."""
+        if self.access:
+            self.access.revoke(app)
+        self._http.sessions.end_app(app)
+        self._http.call.wake()
+        self._http.changed()
+
     def stop(self) -> None:
+        self._http.stopping.set()
+        self._http.call.wake()
         self._http.shutdown()
         self._http.server_close()
 

@@ -64,15 +64,25 @@ def rpc(method, params=None, id=1, call=None, options=Options()):
     return handle(message, call or CallState(), options)
 
 
-def post(url, body, headers=None, method="POST"):
+def open_session(url, app="Claude Code"):
+    status, body, headers = post(url, {"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+        "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "claude-code", "title": app}}},
+        full=True)
+    assert status == 200 and json.loads(body)["result"]["serverInfo"]["name"] == "Murmury"
+    return {"Mcp-Session-Id": headers["Mcp-Session-Id"]}
+
+
+def post(url, body, headers=None, method="POST", full=False):
     data = json.dumps(body).encode() if body is not None else None
     request = urllib.request.Request(url, data=data, method=method, headers={
         "Content-Type": "application/json", "Authorization": f"Bearer {TOKEN}", **(headers or {})})
     try:
         with urllib.request.urlopen(request, timeout=5) as response:
-            return response.status, response.read()
+            reply = response.status, response.read()
+            return (*reply, response.headers) if full else reply
     except urllib.error.HTTPError as error:
-        return error.code, error.read()
+        reply = error.code, error.read()
+        return (*reply, error.headers) if full else reply
 
 
 # --- the protocol --------------------------------------------------------------------------------------------
@@ -81,7 +91,8 @@ def test_initialize_answers_the_clients_version_when_supported_else_the_newest()
     result = rpc("initialize", {"protocolVersion": "2025-03-26", "capabilities": {}})["result"]
     assert result["protocolVersion"] == "2025-03-26"
     assert result["serverInfo"]["name"] == "Murmury"
-    assert result["capabilities"] == {"tools": {"listChanged": False}}
+    assert result["capabilities"] == {"tools": {"listChanged": False},
+                                      "resources": {"subscribe": True, "listChanged": False}}
     assert rpc("initialize", {"protocolVersion": "1999-01-01"})["result"]["protocolVersion"] == "2025-06-18"
 
 
@@ -91,7 +102,7 @@ def test_notifications_and_responses_get_no_answer_and_bad_messages_an_error():
     assert handle({"id": 1, "method": "ping"})["error"]["code"] == -32600
     assert handle("hello")["error"]["code"] == -32600
     assert rpc("ping") == {"jsonrpc": "2.0", "id": 1, "result": {}}
-    assert rpc("resources/list")["error"]["code"] == -32601
+    assert rpc("prompts/list")["error"]["code"] == -32601
 
 
 def test_tools_are_read_only_and_the_transcript_is_listed_only_when_switched_on():
@@ -195,19 +206,25 @@ def test_only_this_computer_may_connect(server):
     host = f"127.0.0.1:{server.port}"
     assert post(server.url, ping, {"Origin": "https://evil.example"})[0] == 403  # a web page, through the browser
     assert post(server.url, ping, {"Host": f"evil.example:{server.port}"})[0] == 403  # DNS rebinding
-    assert post(server.url, ping, {"Origin": f"http://localhost:{server.port}", "Host": host})[0] == 200
+    session = open_session(server.url)
+    assert post(server.url, ping, {"Origin": f"http://localhost:{server.port}", "Host": host, **session})[0] == 200
 
 
 def test_the_http_details(server):
     ping = {"jsonrpc": "2.0", "id": 1, "method": "ping"}
-    assert post(server.url, {"jsonrpc": "2.0", "method": "notifications/initialized"}) == (202, b"")
+    session = open_session(server.url)
+    assert post(server.url, {"jsonrpc": "2.0", "method": "notifications/initialized"}, session) == (202, b"")
+    assert post(server.url, ping)[0] == 400  # every request after initialize names its session
+    assert post(server.url, ping, {"Mcp-Session-Id": "made-up"})[0] == 404  # 404: initialize again
     assert post(server.url, [ping])[0] == 400  # no batches since 2025-06-18
     # a newer client probes first and falls back to initialize when the method is not found
     status, body = post(server.url, {"jsonrpc": "2.0", "id": "probe", "method": "server/discover"},
                         {"MCP-Protocol-Version": "2026-07-28"})
     assert status == 200 and json.loads(body)["error"]["code"] == -32601
-    assert post(server.url, None, method="GET")[0] == 405
-    assert post(server.url, None, method="DELETE")[0] == 405
+    assert post(server.url, None, session, method="GET")[0] == 405  # GET without Accept: text/event-stream
+    assert post(server.url, None, method="DELETE")[0] == 400
+    assert post(server.url, None, session, method="DELETE")[0] == 200
+    assert post(server.url, ping, session)[0] == 404  # the app ended its session
     assert post(server.url.replace("/mcp", "/other"), ping)[0] == 404
     request = urllib.request.Request(server.url, data=b"{not json", method="POST",
                                      headers={"Authorization": f"Bearer {TOKEN}"})
@@ -344,13 +361,16 @@ def test_the_app_starts_the_server_when_asked_and_says_why_when_it_cannot(monkey
 
     monkeypatch.setattr(mcp_server, "token", lambda create=True: TOKEN)
     real = mcp_server.Server
-    monkeypatch.setattr(mcp_server, "Server", lambda token, options: real(token, port=0, options=options))
-    statuses = []
-    bridge = SimpleNamespace(status=SimpleNamespace(emit=statuses.append))
+    monkeypatch.setattr(mcp_server, "Server", lambda token, **kw: real(token, port=0, **kw))
+    statuses, asked = [], []
+    bridge = SimpleNamespace(status=SimpleNamespace(emit=statuses.append), access=SimpleNamespace(emit=asked.append),
+                             apps=SimpleNamespace(emit=lambda: None))
     running = app.start_mcp_server(SimpleNamespace(mcp_server=True, mcp_transcript=False), bridge)
     try:
         assert running is not None and statuses == []
-        assert post(running.url, {"jsonrpc": "2.0", "id": 1, "method": "ping"})[0] == 200
+        session = open_session(running.url)
+        assert post(running.url, {"jsonrpc": "2.0", "id": 1, "method": "ping"}, session)[0] == 200
+        assert asked == ["Claude Code"]  # the window asks the person as soon as the app connects
     finally:
         running.stop()
     write_managed(tmp_path, {"mcp_server": {"enabled": False}})
