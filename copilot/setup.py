@@ -653,7 +653,7 @@ class SetupDialog(QDialog):
             self.provider.setToolTip("Set by your organization" if not self.managed.error else self.managed.error)
         self.provider.currentIndexChanged.connect(lambda _: self.provider_changed())
         self.backend_hint = ""
-        call.add("AI service", self.provider)
+        self.model_rows.add("AI service", self.provider)
         self.conn_label = QLabel("", objectName="muted")
         self.conn_label.setTextFormat(Qt.TextFormat.RichText)
         self.conn_label.setWordWrap(True)
@@ -675,7 +675,7 @@ class SetupDialog(QDialog):
         self.conn_actions = QHBoxLayout()
         self.conn_actions.setSpacing(2)
         crow.addLayout(self.conn_actions)
-        call.add("Connection", self.conn_box, stretch=True)
+        self.model_rows.add("Connection", self.conn_box, stretch=True)
         self.connected = False
         self.checked.connect(self.show_check)
         self.model = QComboBox()
@@ -686,7 +686,18 @@ class SetupDialog(QDialog):
         list_models = QPushButton("List models", objectName="link", cursor=Qt.CursorShape.PointingHandCursor)
         list_models.setToolTip("Ask the service which models your key can use (a free call)")
         list_models.clicked.connect(self.list_models)
-        call.add("Answer model", self.model, list_models)
+        self.model_rows.add("Answer model", self.model, list_models)
+        if self.managed and not self.managed.error and self.managed.locked:
+            self.model_note.setText("Your organization fixed the AI service: see Organization.")
+        # in the call form, one line: what this call will use, and where to change it
+        self.ai_summary = QLabel("", objectName="muted")
+        self.ai_summary.setTextFormat(Qt.TextFormat.RichText)
+        change = QPushButton("Change", objectName="link", cursor=Qt.CursorShape.PointingHandCursor)
+        change.setToolTip("The AI service and model are on the Model page, for every call")
+        change.clicked.connect(self.open_model_page)
+        call.add("AI service", self.ai_summary, change)
+        self.model.currentIndexChanged.connect(lambda _: self.show_ai_summary())
+        self.show_ai_summary()
         self.prepare_on = Switch()
         self.prepare_on.setToolTip("Takes about 30 seconds and costs about $0.5 for 20 questions (estimate).")
         self.prepare_n = QSpinBox(minimum=5, maximum=40, value=20, suffix=" questions")
@@ -892,7 +903,7 @@ class SetupDialog(QDialog):
         has_model = self.model.currentData() is not None if hasattr(self, "model") else False
         self.start.setEnabled(n > 0 and connected and has_model)
         self.summary.setText("Add at least one document" if n == 0 else
-                             "Connect an AI service to start" if not (connected and has_model)
+                             "Connect an AI service on Model to start" if not (connected and has_model)
                              else f"{n} document{'s' if n > 1 else ''}")
         self.update_save_state()
         if self._zoomed_from is None:  # zoomed, the window keeps the screen's size
@@ -944,8 +955,9 @@ class SetupDialog(QDialog):
         return calls
 
     def build_home(self) -> QWidget:
-        """The home screen: a sidebar (Calls, Sources, Apps) and the page it picks (#201)."""
+        """The home screen: a sidebar (Calls, Sources, Apps, Model, Organization) and the page it picks (#201)."""
         from .apps_page import AppsPage
+        from .organization_page import OrganizationPage
         from .sources_page import SourcesPage
 
         home = QWidget()
@@ -962,10 +974,15 @@ class SetupDialog(QDialog):
         self.build_apps(switches)
         self.apps_page = AppsPage(switches, self.apps_may)
         self.home_pages.addWidget(self.apps_page)
+        self.home_pages.addWidget(self.build_model_page())
+        self.organization_page = OrganizationPage()
+        self.home_pages.addWidget(self.organization_page)
         self.nav: list[QPushButton] = []
         for index, (name, tip) in enumerate([("Calls", "Your calls"),
                                              ("Sources", "The company documents Murmury reads, through MCP"),
-                                             ("Apps", "Other apps on this computer that follow your calls")]):
+                                             ("Apps", "Other apps on this computer that follow your calls"),
+                                             ("Model", "The AI service and model every new call uses"),
+                                             ("Organization", "What your IT department fixed for everyone")]):
             button = QPushButton(name, objectName="nav", checkable=True, cursor=Qt.CursorShape.PointingHandCursor)
             button.setToolTip(tip)
             button.setFixedWidth(132)
@@ -985,7 +1002,26 @@ class SetupDialog(QDialog):
             self.sources_page.refresh()
         if index == 2:
             self.apps_page.refresh()
+        if index == 4:
+            self.organization_page.refresh()
         self.home_pages.setCurrentIndex(index)
+
+    def build_model_page(self) -> QWidget:
+        """The AI service, its connection and the model: the rows are filled in with the call form's code."""
+        page = QWidget()
+        v = QVBoxLayout(page)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(12)
+        v.addWidget(QLabel("Model", objectName="title"))
+        v.addWidget(QLabel("The AI service and model every new call uses. Answers come from your own account, billed "
+                           "by the service, or from a model your company or you run. Keys stay in the Keychain or "
+                           "Credential Manager.", objectName="muted", wordWrap=True))
+        self.model_rows = Group()
+        v.addWidget(self.model_rows)
+        self.model_note = QLabel("", objectName="muted", wordWrap=True)
+        v.addWidget(self.model_note)
+        v.addStretch(1)
+        return page
 
     def build_calls(self) -> QWidget:
         page = QWidget()
@@ -1169,6 +1205,22 @@ class SetupDialog(QDialog):
         self.pages.setCurrentIndex(0)
         self.refresh()
 
+    def open_model_page(self) -> None:
+        self.back_to_calls()
+        self.show_home_page(3)
+
+    def show_ai_summary(self) -> None:
+        """The call form's line: the service and model this call uses, or that it is not connected yet."""
+        if not hasattr(self, "ai_summary"):
+            return
+        colours = theme.palette()
+        service = providers.provider(self.provider_id()).name.split(" ·")[0]
+        model = self.model.currentData()
+        if getattr(self, "connected", False) and model:
+            self.ai_summary.setText(f"{service} · {model}")
+        else:
+            self.ai_summary.setText(f'<span style="color:{colours["danger"]};">●</span> {service} · not connected')
+
     def provider_id(self) -> str:
         return self.provider.currentData() or providers.DEFAULT
 
@@ -1191,6 +1243,8 @@ class SetupDialog(QDialog):
         self.prepare_on.setToolTip("Takes about 30 seconds and costs about $0.5 for 20 questions (estimate)."
                                    if anthropic else "Available with Anthropic: other services write every answer live.")
         self.model.clear()
+        self.connected = False  # until this service is checked
+        self.show_ai_summary()
         self.check_connection()
 
     def managed_address(self, provider_id: str) -> str | None:
@@ -1221,6 +1275,7 @@ class SetupDialog(QDialog):
             self.conn_actions.addWidget(b)
             self.conn_links.append(b)
         self.connected = bool(ok)
+        self.show_ai_summary()
         self.refresh()
 
     def check_connection(self) -> None:

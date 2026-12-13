@@ -220,13 +220,17 @@ enters the server's address, like `https://llm.example.com/v1`. If the server as
 **Add key**: it is kept in the credential store, or read from `MURMURY_CUSTOM_API_KEY`. Transcription stays on
 the computer; the question text and the documents go only to that server.
 
-IT can fix this for everyone with one JSON file, put on each computer with MDM, Intune or Group Policy:
+IT can fix this for everyone the way it sets policy for other apps. Murmury reads the first of these it finds:
 
-| System  | Path |
-|---------|------|
-| macOS   | `/Library/Application Support/Murmury/managed.json` |
-| Windows | `%ProgramData%\Murmury\managed.json` |
+| System  | Where |
+|---------|-------|
+| macOS   | a configuration profile for the `dev.murmury.app` domain (Jamf, Intune, Kandji, any MDM), else `/Library/Application Support/Murmury/managed.json` |
+| Windows | the registry value `HKLM\SOFTWARE\Policies\Murmury\Settings` with the JSON below (Group Policy, Intune), else `%ProgramFiles%\Murmury\managed.json` |
 | Linux   | `/etc/murmury/managed.json` |
+
+Each needs an administrator to write, so a program running as the person cannot change them. The **Organization**
+page shows what was found, where, and what it fixes. [docs/managed-settings.md](docs/managed-settings.md) has a
+ready configuration profile, a registry file and every key.
 
 ```json
 {
@@ -241,8 +245,9 @@ With this file the setup screen offers only that server, its address cannot be c
 request to murmury.pages.dev (the suggested-models list). Optional keys: `allowed_providers` (a list of the
 services people may pick, default only `provider`), `locked` (default `true`) and `block_outside_requests`
 (default `true`). `ca_bundle` is the company's certificate authority for an `https://` server with an internal
-certificate. A file that exists but cannot be read stops every service and says why on the setup screen, so a
-typo never sends documents to a cloud service. To try a file without installing it, point
+certificate. Settings that exist but cannot be read stop every service and say why on the setup screen, so a
+typo never sends documents to a cloud service. A `managed.json` in `%ProgramData%`, where earlier versions looked,
+now stops every service too and says where to move it, because any user can write there. To try a file without installing it, point
 `MURMURY_MANAGED_CONFIG` at it.
 
 #### Your company's documents through MCP

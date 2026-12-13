@@ -1,12 +1,19 @@
 """Settings a company's IT department fixes for everyone: the managed configuration.
 
-IT puts one JSON file on each computer (with their usual tools: MDM, Intune, Group Policy, a script):
+IT delivers them the way it delivers policy to other apps, and Murmury reads the first place that has them:
 
-  macOS    /Library/Application Support/Murmury/managed.json
-  Windows  %ProgramData%\\Murmury\\managed.json
+  macOS    a configuration profile for the dev.murmury.app preference domain (Jamf, Intune, Kandji, any MDM),
+           installed in /Library/Managed Preferences; else /Library/Application Support/Murmury/managed.json
+  Windows  the registry value HKLM\\SOFTWARE\\Policies\\Murmury\\Settings, holding the JSON below (Group Policy,
+           Intune); else %ProgramFiles%\\Murmury\\managed.json
   Linux    /etc/murmury/managed.json
 
-MURMURY_MANAGED_CONFIG points to another file (tests, trials). Without a file nothing changes.
+All of them need an administrator to write, so a program running as the person cannot change them. Values are
+not merged: the first place found is the whole configuration, as with other apps' policies. A managed.json in
+%ProgramData%, read before, now stops every service and says where to move it, because any user can write there.
+See docs/managed-settings.md.
+
+MURMURY_MANAGED_CONFIG points to another file (tests, trials). Without any of them nothing changes.
 
   {
     "provider": "custom",                          the AI service everyone uses
@@ -21,7 +28,7 @@ MURMURY_MANAGED_CONFIG points to another file (tests, trials). Without a file no
                                                    {"tools": ["call_status"]}, the tools they may use (mcp_server.py)
   }
 
-A file that exists but cannot be read fails closed: no service is allowed and the setup screen says why,
+Settings that exist but cannot be read fail closed: no service is allowed and the setup screen says why,
 so a typo never sends a company's documents to a cloud service by accident.
 """
 
@@ -37,9 +44,17 @@ KEYS = {"provider", "address", "model", "allowed_providers", "ca_bundle", "locke
         "mcp_servers", "mcp_server"}
 
 
+DOMAIN = "dev.murmury.app"  # the macOS bundle identifier, and the preference domain of its profile
+REGISTRY_KEY = r"SOFTWARE\Policies\Murmury"
+REGISTRY_VALUE = "Settings"
+PROFILE = "configuration profile"
+REGISTRY = "Group Policy (registry)"
+FILE = "file"
+
+
 @dataclass(frozen=True)
 class Managed:
-    path: str
+    path: str  # where the settings were found: a file, a profile's plist, or the registry value
     provider: str | None = None
     address: str = ""
     model: str = ""
@@ -51,30 +66,57 @@ class Managed:
     mcp_server: dict | None = None  # None: people decide whether other apps may connect to Murmury
     error: str = ""  # set when the file exists but is not valid: then nothing is allowed
     unknown: tuple[str, ...] = field(default=())  # keys we did not recognise, reported but not fatal
+    source: str = FILE  # PROFILE, REGISTRY or FILE
 
     def allows(self, provider_id: str) -> bool:
         return not self.error and provider_id in self.allowed
 
 
 def default_path() -> Path:
+    """The managed.json file of this system (or MURMURY_MANAGED_CONFIG)."""
     if override := os.environ.get("MURMURY_MANAGED_CONFIG"):
         return Path(override)
     if sys.platform == "darwin":
         return Path("/Library/Application Support/Murmury/managed.json")
     if sys.platform == "win32":
-        return Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "Murmury" / "managed.json"
+        return Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Murmury" / "managed.json"
     return Path("/etc/murmury/managed.json")
 
 
-def _read(path: Path) -> Managed | None:
-    if not path.exists():
-        return None
-    from . import providers  # here, not at import time: providers asks this module first
+def profile_paths() -> list[Path]:
+    """Where macOS puts a configuration profile's settings for Murmury: for this computer, then for this user."""
+    base = Path("/Library/Managed Preferences")
+    user = os.environ.get("USER") or ""
+    return [base / f"{DOMAIN}.plist", *([base / user / f"{DOMAIN}.plist"] if user else [])]
+
+
+def registry_settings() -> str | None:
+    """The JSON IT put in HKLM\\SOFTWARE\\Policies\\Murmury\\Settings, or None."""
+    import winreg  # Windows only
 
     try:
-        data = json.loads(path.read_text(encoding="utf-8-sig"))
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, REGISTRY_KEY) as key:
+            value, kind = winreg.QueryValueEx(key, REGISTRY_VALUE)
+    except OSError:
+        return None
+    if kind == winreg.REG_MULTI_SZ:  # some tools write JSON over several lines
+        value = "\n".join(value)
+    return str(value)
+
+
+def legacy_path() -> Path:
+    return Path(os.environ.get("ProgramData", r"C:\ProgramData")) / "Murmury" / "managed.json"
+
+
+def _parse(data: object, where: str, source: str) -> Managed:
+    """The settings, checked; a problem gives a Managed that allows nothing and says why."""
+    from . import (
+        providers,  # here, not at import time: providers asks this module first
+    )
+
+    try:
         if not isinstance(data, dict):
-            raise ValueError("the file must hold one JSON object")
+            raise ValueError("the settings must be one JSON object")  # noqa: TRY004 (one kind of error for every problem)
         provider = data.get("provider")
         if provider not in providers.BY_ID:
             raise ValueError(f"unknown provider {provider!r}: use one of {', '.join(providers.BY_ID)}")
@@ -108,22 +150,70 @@ def _read(path: Path) -> Managed | None:
         for flag in ("locked", "block_outside_requests"):
             if flag in data and not isinstance(data[flag], bool):
                 raise ValueError(f"{flag} must be true or false")
-        return Managed(str(path), provider, address, str(data.get("model") or "").strip(), tuple(allowed),
+        return Managed(where, provider, address, str(data.get("model") or "").strip(), tuple(allowed),
                        ca_bundle, data.get("locked", True), data.get("block_outside_requests", True),
-                       servers, server, unknown=tuple(sorted(set(data) - KEYS)))
+                       servers, server, unknown=tuple(sorted(k for k in set(data) - KEYS if not (source == PROFILE and str(k).startswith("Payload")))),
+                       source=source)
+    except ValueError as error:
+        return Managed(where, error=f"{where}: {error}", source=source)
+
+
+def _read(path: Path) -> Managed | None:
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError) as error:  # json.JSONDecodeError is a ValueError
         return Managed(str(path), error=f"{path}: {error}")
+    return _parse(data, str(path), FILE)
+
+
+def _read_profile(path: Path) -> Managed | None:
+    import plistlib
+
+    if not path.exists():
+        return None
+    try:
+        with path.open("rb") as handle:
+            data = plistlib.load(handle)
+    except (OSError, ValueError, plistlib.InvalidFileException) as error:
+        return Managed(str(path), error=f"{path}: {error}", source=PROFILE)
+    return _parse(data, str(path), PROFILE)
+
+
+def _find() -> Managed | None:
+    """The first place that has settings, in the order other apps' policies use."""
+    if os.environ.get("MURMURY_MANAGED_CONFIG"):
+        return _read(default_path())
+    if sys.platform == "darwin":
+        for path in profile_paths():
+            if found := _read_profile(path):
+                return found
+    if sys.platform == "win32":
+        where = rf"HKEY_LOCAL_MACHINE\{REGISTRY_KEY}\{REGISTRY_VALUE}"
+        if (text := registry_settings()) is not None:
+            try:
+                data = json.loads(text)
+            except ValueError as error:
+                return Managed(where, error=f"{where}: {error}", source=REGISTRY)
+            return _parse(data, where, REGISTRY)
+    if found := _read(default_path()):
+        return found
+    if sys.platform == "win32" and legacy_path().exists():  # fail closed: someone meant to manage this computer
+        return Managed(str(legacy_path()), error=f"{legacy_path()} is no longer read, because any user can write "
+                       f"there: move it to {default_path()} or to the registry ({REGISTRY_KEY})")
+    return None
 
 
 _cached: tuple[str, Managed | None] | None = None
 
 
 def load() -> Managed | None:
-    """The managed configuration, or None when the computer has none. Read once per path."""
+    """The managed configuration, or None when the computer has none. Read once (again when the override changes)."""
     global _cached
-    path = default_path()
-    if _cached is None or _cached[0] != str(path):
-        _cached = (str(path), _read(path))
+    path = os.environ.get("MURMURY_MANAGED_CONFIG", "")
+    if _cached is None or _cached[0] != path:
+        _cached = (path, _find())
     return _cached[1]
 
 
