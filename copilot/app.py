@@ -425,7 +425,10 @@ class Window(QWidget):
         self.refresh_apps()
 
     def refresh_apps(self) -> None:
+        from .apps_page import remember_seen
+
         apps = self.mcp.connected() if self.mcp else []
+        remember_seen(apps)  # for "Last connected" on the Apps page; never what the app read
         self.apps_text.setText(f"Reading this call: {', '.join(apps)}")
         self.apps_row.setVisible(bool(apps) and not self.compact)
 

@@ -354,11 +354,12 @@ def test_company_servers_have_no_remove_and_a_locked_list_has_no_add(page, tmp_p
     assert not page.locked_note.isHidden()
 
 
-def test_the_home_screen_has_a_sidebar_with_calls_and_sources(qapp, monkeypatch):
+def test_the_home_screen_has_a_sidebar_with_calls_sources_and_apps(qapp, monkeypatch):
     from copilot.setup import SetupDialog
 
+    monkeypatch.setattr(SetupDialog, "show_tour", lambda self: None)  # a modal that would wait forever
     dialog = SetupDialog()
-    assert [b.text() for b in dialog.nav] == ["Calls", "Sources"]
+    assert [b.text() for b in dialog.nav] == ["Calls", "Sources", "Apps"]
     dialog.show_home_page(1)
     assert dialog.home_pages.currentWidget() is dialog.sources_page and dialog.nav[1].isChecked()
     dialog.show_home_page(0)

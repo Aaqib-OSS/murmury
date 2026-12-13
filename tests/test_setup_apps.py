@@ -145,3 +145,76 @@ def test_copy_settings_says_so_when_the_credential_store_refuses(make, monkeypat
     assert "keychain locked" in dialog.apps_note.text()
     assert QGuiApplication.clipboard().text() == "before"
     QGuiApplication.clipboard().clear()
+
+
+# --- the Apps page (#201, step 3) -----------------------------------------------------------------------------
+
+def page_texts(dialog) -> list[str]:
+    from PySide6.QtWidgets import QLabel
+
+    return [label.text() for label in dialog.apps_page.list.findChildren(QLabel)]
+
+
+def test_the_switches_live_on_the_apps_page_not_in_the_call_form(make):
+    dialog = make()
+    dialog.show_home_page(2)
+    assert dialog.home_pages.currentWidget() is dialog.apps_page and dialog.nav[2].isChecked()
+    assert dialog.apps_page.isAncestorOf(dialog.apps_on) and dialog.apps_page.isAncestorOf(dialog.apps_copy)
+    assert "None yet" in " ".join(page_texts(dialog))
+
+
+def test_allowed_apps_show_what_they_may_do_and_when_they_last_connected(make, test_settings):
+    from datetime import datetime
+
+    from copilot import apps_page
+
+    test_settings.setValue("mcp_server/allowed_apps", json.dumps(["Cursor", "Claude Code"]))
+    apps_page.remember_seen(["Cursor"], now=datetime(2026, 12, 1, 9, 30))
+    dialog = make()
+    dialog.apps_on.setChecked(True)
+    dialog.apps_transcript.setChecked(True)
+    dialog.show_home_page(2)
+
+    texts = page_texts(dialog)
+    assert texts[0] == "Claude Code" and texts[2] == "Cursor"
+    assert texts[1] == "Reads questions and answers, what is said · Not connected yet"
+    assert texts[3] == "Reads questions and answers, what is said · Last connected 1 Dec 2026"
+    dialog.apps_on.setChecked(False)
+    assert "Can't connect while Other apps is off" in page_texts(dialog)[1]
+
+
+def test_remove_forgets_the_app_so_it_is_asked_again(make, test_settings):
+    from PySide6.QtWidgets import QPushButton
+
+    from copilot import apps_page
+    from copilot.app import allowed_apps
+
+    test_settings.setValue("mcp_server/allowed_apps", json.dumps(["Cursor", "n8n"]))
+    apps_page.remember_seen(["Cursor", "n8n"])
+    dialog = make()
+    dialog.show_home_page(2)
+    buttons = [b for b in dialog.apps_page.list.findChildren(QPushButton) if b.text() == "Remove"]
+    buttons[0].click()  # Cursor
+
+    assert allowed_apps(test_settings) == ["n8n"]
+    assert list(apps_page.last_seen()) == ["n8n"]
+    assert page_texts(dialog)[0] == "n8n"
+
+
+def test_a_broken_saved_list_shows_nothing_rather_than_failing(make, test_settings):
+    test_settings.setValue("mcp_server/allowed_apps", "{not json")
+    test_settings.setValue("mcp_server/last_seen", "[1, 2]")
+    dialog = make()
+    dialog.show_home_page(2)
+    assert "None yet" in " ".join(page_texts(dialog))
+
+
+def test_when_says_today_with_the_time_and_other_days_with_the_date():
+    from datetime import datetime
+
+    from copilot.apps_page import when
+
+    now = datetime(2026, 12, 13, 18, 0)
+    assert when("2026-12-13T09:05", now) == "Last connected today at 09:05"
+    assert when("2026-11-30T09:05", now) == "Last connected 30 Nov 2026"
+    assert when(None, now) == when("garbage", now) == "Not connected yet"

@@ -300,7 +300,8 @@ warning. IT can list the servers for everyone as `"mcp_servers"` in `managed.jso
 
 Murmury is also an MCP server for apps on the same computer: Claude Code, Cursor, n8n or your own agent can read
 the questions and answers while you are on a call, and, if you allow it, add material and ask Murmury questions.
-Turn on **Other apps can follow the call** on the setup screen and press **Copy settings**. Off by default, you
+On the **Apps** page of the home screen, turn on **Other apps can follow the call** and press **Copy settings**;
+the page also lists the apps you allowed, with Remove. Off by default, you
 allow each app, and IT can turn it off in `managed.json`. See [docs/mcp-server.md](docs/mcp-server.md).
 
 ### Setup
@@ -447,7 +448,8 @@ fixes for everyone, company documents through MCP, and the Windows app.
 Now, by 31 December:
 - Windows: the screen kept awake during a call ([#143](https://github.com/GianlucaBave/murmury/issues/143))
   and global shortcuts ([#144](https://github.com/GianlucaBave/murmury/issues/144)).
-- MCP servers on the setup screen, without editing a file.
+- A control center on the home screen: Sources and Apps are there; Model and Organization are next
+  ([#201](https://github.com/GianlucaBave/murmury/issues/201)).
 - Big document sets: retrieval with embeddings from the company's own server
   ([#54](https://github.com/GianlucaBave/murmury/issues/54)).
 - An install guide for IT, and signed builds on macOS and Windows.

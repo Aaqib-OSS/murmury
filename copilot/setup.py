@@ -527,6 +527,7 @@ class SetupDialog(QDialog):
         theme.watch(self.apply_theme)
         self.setAcceptDrops(True)
         self.settings = settings_store()
+        self.managed = managed.load()  # what the company's IT fixed for everyone, if anything
         self.paths_: list[str] = []
         self._drag: QPoint | None = None
 
@@ -642,7 +643,6 @@ class SetupDialog(QDialog):
         suggest.clicked.connect(self.suggest)
         call.add("Names to hear right", self.vocabulary, suggest, stretch=True)
         self.provider = QComboBox()
-        self.managed = managed.load()  # what the company's IT fixed for everyone, if anything
         for p in providers.available():
             self.provider.addItem(p.name, p.id)
         self.provider.setToolTip("Answers come from your own account with this service, billed by them, "
@@ -692,7 +692,6 @@ class SetupDialog(QDialog):
         self.prepare_n = QSpinBox(minimum=5, maximum=40, value=20, suffix=" questions")
         self.prepare_on.toggled.connect(self.prepare_n.setEnabled)
         call.add("Prepare likely questions first", self.prepare_n, self.prepare_on)
-        self.build_apps(call)
         left.addWidget(call)
         left.addStretch(1)
 
@@ -945,7 +944,8 @@ class SetupDialog(QDialog):
         return calls
 
     def build_home(self) -> QWidget:
-        """The home screen: a sidebar (Calls, Sources) and the page it picks (#201)."""
+        """The home screen: a sidebar (Calls, Sources, Apps) and the page it picks (#201)."""
+        from .apps_page import AppsPage
         from .sources_page import SourcesPage
 
         home = QWidget()
@@ -958,9 +958,14 @@ class SetupDialog(QDialog):
         self.home_pages.addWidget(self.build_calls())
         self.sources_page = SourcesPage()
         self.home_pages.addWidget(self.sources_page)
+        switches = Group()
+        self.build_apps(switches)
+        self.apps_page = AppsPage(switches, self.apps_may)
+        self.home_pages.addWidget(self.apps_page)
         self.nav: list[QPushButton] = []
         for index, (name, tip) in enumerate([("Calls", "Your calls"),
-                                             ("Sources", "The company documents Murmury reads, through MCP")]):
+                                             ("Sources", "The company documents Murmury reads, through MCP"),
+                                             ("Apps", "Other apps on this computer that follow your calls")]):
             button = QPushButton(name, objectName="nav", checkable=True, cursor=Qt.CursorShape.PointingHandCursor)
             button.setToolTip(tip)
             button.setFixedWidth(132)
@@ -978,6 +983,8 @@ class SetupDialog(QDialog):
             button.setChecked(i == index)
         if index == 1:
             self.sources_page.refresh()
+        if index == 2:
+            self.apps_page.refresh()
         self.home_pages.setCurrentIndex(index)
 
     def build_calls(self) -> QWidget:
@@ -1336,7 +1343,7 @@ class SetupDialog(QDialog):
 
     def build_apps(self, group: Group) -> None:
         """Murmury as an MCP server (mcp_server.py), as rows of `group`: one switch, and when it is on, a row with
-        what else apps may do. Saved at once, for every call. The window grows only while it is on."""
+        what else apps may do. Saved at once, for every call; shown on the Apps page."""
         from . import mcp_server
 
         self.apps_on, self.apps_transcript, self.apps_actions = Switch(), Switch(), Switch()
@@ -1394,6 +1401,19 @@ class SetupDialog(QDialog):
                 "Starts with the next call: paste the settings into the other app." if on else "")
         self.apps_note.setText(note)
         self.apps_note.setVisible(bool(note))
+        if page := getattr(self, "apps_page", None):
+            page.refresh()
+
+    def apps_may(self) -> str:
+        """What an allowed app may do with the switches as they are now."""
+        if self.apps_blocked or not self.apps_on.isChecked():
+            return "Can't connect while Other apps is off"
+        may = ["Reads questions and answers"]
+        if self.apps_transcript.isEnabled() and self.apps_transcript.isChecked():
+            may.append("what is said")
+        if self.apps_actions.isEnabled() and self.apps_actions.isChecked():
+            may.append("adds material and asks")
+        return ", ".join(may)
 
     def copy_app_settings(self) -> None:
         """The address and token, as the other app's MCP settings, on the clipboard. Never shown on screen."""

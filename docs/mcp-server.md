@@ -24,7 +24,8 @@ billed like your own questions.
 
 ## Turn it on
 
-On the setup screen, turn on **Other apps can follow the call**. A second row appears:
+On the **Apps** page, in the sidebar of Murmury's home screen, turn on **Other apps can follow the call**. A
+second row appears:
 
 - **read what is said** lets apps read the transcript.
 - **add material and ask** lets apps use `add_material` and `ask`.
@@ -80,6 +81,10 @@ The first time an app connects, Murmury's window asks: "Claude Code wants to rea
 **Deny**. Until you allow it, the app sees the list of tools and nothing of the call. Murmury remembers the apps
 you allowed. While an app is reading, the window shows "Reading this call: Claude Code · Stop"; **Stop** cuts it
 off until Murmury restarts.
+
+The **Apps** page lists the apps you allowed, what each may do and when each last connected. **Remove** forgets
+one: the next time it connects, Murmury asks again. Murmury keeps only the app's name and that time, never what
+it read.
 
 ## For IT: managed.json
 
