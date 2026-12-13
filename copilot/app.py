@@ -229,6 +229,7 @@ class Bridge(QObject):
     loaded = Signal(object)  # the loaded documents (material.Source), in the same order as `sources`
     access = Signal(str)  # another app asks to read the call (mcp_server.Access): the window asks the person
     apps = Signal()  # the apps reading the call may have changed
+    added = Signal(int, str, str)  # another app added material: its id, the app, the title
 
 
 class Window(QWidget):
@@ -341,6 +342,14 @@ class Window(QWidget):
         self.apps_timer.timeout.connect(self.refresh_apps)
         bridge.access.connect(self.on_access)
         bridge.apps.connect(self.refresh_apps)
+        # material other apps added: one line each, with Remove
+        self.materials: AddedMaterial | None = None
+        self.added_rows: dict[int, QFrame] = {}
+        self.added_box = QVBoxLayout()
+        self.added_box.setContentsMargins(0, 0, 0, 0)
+        self.added_box.setSpacing(4)
+        box.addLayout(self.added_box)
+        bridge.added.connect(self.on_added)
         self._notice_session_closed = False
         dismissed = settings_store().value("transcription_notice_dismissed") == "true"
         self.notice.setVisible(not dismissed)
@@ -385,8 +394,8 @@ class Window(QWidget):
         row.hide()
         return row, text
 
-    def set_mcp(self, server: mcp_server.Server) -> None:
-        self.mcp = server
+    def set_mcp(self, server: mcp_server.Server, materials: AddedMaterial | None = None) -> None:
+        self.mcp, self.materials = server, materials
         self.apps_timer.start()
         self.refresh_apps()
 
@@ -399,9 +408,11 @@ class Window(QWidget):
 
     def show_access(self) -> None:
         if self.asking:
-            what = ("the questions, the answers and what is said" if self.mcp and "transcript" in self.mcp.tools
+            tools = self.mcp.tools if self.mcp else []
+            what = ("the questions, the answers and what is said" if "transcript" in tools
                     else "the questions and answers")
-            self.access_text.setText(f"{self.asking[0]} wants to read this call: {what}.")
+            act = ", and to add material and ask questions" if "ask" in tools or "add_material" in tools else ""
+            self.access_text.setText(f"{self.asking[0]} wants to read this call: {what}{act}.")
         self.access_bar.setVisible(bool(self.asking))
 
     def answer_access(self, allow: bool) -> None:
@@ -417,6 +428,19 @@ class Window(QWidget):
         apps = self.mcp.connected() if self.mcp else []
         self.apps_text.setText(f"Reading this call: {', '.join(apps)}")
         self.apps_row.setVisible(bool(apps) and not self.compact)
+
+    def on_added(self, number: int, app: str, title: str) -> None:
+        row, text = self.notice_row(("Remove", lambda: self.remove_added(number)))
+        text.setText(f"{app} added \u201c{title}\u201d for this call.")
+        row.show()
+        self.added_rows[number] = row
+        self.added_box.addWidget(row)
+
+    def remove_added(self, number: int) -> None:
+        if self.materials:
+            self.materials.remove(number)
+        if row := self.added_rows.pop(number, None):
+            row.deleteLater()
 
     def stop_apps(self) -> None:
         for app in self.mcp.connected() if self.mcp else []:
@@ -635,7 +659,9 @@ def new_card() -> int:
     return CARDS["next"]
 
 
-def run_answer(copilot: PreparedCopilot, bridge: Bridge, card: int, line: str, before: str, heard_at: float) -> None:
+def run_answer(copilot: PreparedCopilot, bridge: Bridge, card: int, line: str, before: str, heard_at: float,
+               by: str = "") -> None:
+    """Answer one line on its card; `by` names the app that asked it (mcp_server ask), shown on the card."""
     run = RUNS[card] = RUNS.get(card, 0) + 1
     live = ""
     first = None
@@ -660,7 +686,8 @@ def run_answer(copilot: PreparedCopilot, bridge: Bridge, card: int, line: str, b
             bridge.answer.emit(card, show.text)
             mcp_server.CALL.answer(card, show.text, done=True)
             copilot.remember(line, show.text)
-            bridge.meta.emit(card, f"{time.strftime('%H:%M')} · first text {first:.2f}s after transcript")
+            asked = f"asked by {by} · " if by else ""
+            bridge.meta.emit(card, f"{time.strftime('%H:%M')} · {asked}first text {first:.2f}s after transcript")
             bridge.timing.emit("Listening · nothing saved")
 
 
@@ -791,6 +818,8 @@ def main(argv: list[str] | None = None) -> None:
                         help="let other apps on this computer read the call (default: as in the preferences)")
     parser.add_argument("--mcp-transcript", action="store_true",
                         help="with --mcp-server: let them read the transcript too")
+    parser.add_argument("--mcp-actions", action="store_true",
+                        help="with --mcp-server: let them add material to the call and ask Murmury questions")
     parser.add_argument("--show-in-screenshots", action="store_true",
                         help="testing only: let screenshots and screen sharing see the window")
     args = parser.parse_args(argv)
@@ -864,12 +893,86 @@ def main(argv: list[str] | None = None) -> None:
         window.viewer = viewer
     hotkeys = register_global_hotkeys(window, bridge)
     app.aboutToQuit.connect(hotkeys.unregister_all)
-    if server := start_mcp_server(args, bridge):
-        window.set_mcp(server)
+    materials = AddedMaterial(holder, bridge)
+    if server := start_mcp_server(args, bridge, holder, materials):
+        window.set_mcp(server, materials)
         app.aboutToQuit.connect(server.stop)
     threading.Thread(target=start, args=(ready, holder, bridge, args), daemon=True).start()
     app.aboutToQuit.connect(count_answered_call)
     app.exec()
+
+
+class AddedMaterial:
+    """Material other apps added during the call (mcp_server add_material): in memory only, read by the model after
+    the documents, listed in the window, where the person can remove each one."""
+
+    MAX_ITEMS = 10
+    MAX_CHARS = 300_000  # all added material together, about 75k tokens: the same bound as one MCP server
+    MAX_FILE = 50_000_000  # bytes
+
+    def __init__(self, holder: dict, bridge: Bridge):
+        self.holder, self.bridge = holder, bridge
+        self.items: dict[int, tuple[str, str, material.Source]] = {}  # id -> (app, title, source)
+        self.next = 0
+        self.lock = threading.Lock()
+
+    def add(self, app: str, title: str, text: str | None, path: str | None) -> dict:
+        from .setup import SUFFIXES
+
+        if self.holder.get("copilot") is None:
+            raise ValueError("Murmury is not in a call yet: add material once it is listening")
+        title = " ".join(title.split())
+        if path is not None:
+            file = Path(path).expanduser()
+            if not file.is_file():
+                raise ValueError(f"no document at {path}")
+            if file.suffix.lower() not in SUFFIXES:
+                raise ValueError(f"Murmury reads {', '.join(sorted(SUFFIXES))}, not {file.suffix or 'this file'}")
+            if file.stat().st_size > self.MAX_FILE:
+                raise ValueError("the document is larger than 50 MB")
+            [source] = material.load([file])
+            if not source.text.strip():
+                raise ValueError(f"could not read {file.name}: {source.warning or 'no text found'}")
+            text, title = source.text, title or file.name
+        text = (text or "").strip()
+        title = title or "Notes"
+        with self.lock:
+            if len(self.items) >= self.MAX_ITEMS:
+                raise ValueError(f"at most {self.MAX_ITEMS} added items in a call: ask the user to remove one")
+            if sum(len(s.text) for _, _, s in self.items.values()) + len(text) > self.MAX_CHARS:
+                raise ValueError(f"all added material together must stay under {self.MAX_CHARS:,} characters")
+            self.next += 1
+            number = self.next
+            self.items[number] = (app, title, material.Source(f"{title} (from {app})", "text", text))
+            self._apply()
+        self.bridge.added.emit(number, app, title)
+        return {"id": number, "title": title, "source": f"{title} (from {app})", "characters": len(text)}
+
+    def remove(self, number: int) -> bool:
+        with self.lock:
+            if self.items.pop(number, None) is None:
+                return False
+            self._apply()
+            return True
+
+    def _apply(self) -> None:  # with the lock held
+        if copilot := self.holder.get("copilot"):
+            copilot.set_added(material.as_prompt([source for _, _, source in self.items.values()]))
+        mcp_server.CALL.set_added([{"id": number, "title": title, "by": app}
+                                   for number, (app, title, _) in self.items.items()])
+
+
+def ask_from_app(holder: dict, bridge: Bridge, app: str, question: str) -> dict:
+    """Another app's question (mcp_server ask): answered like a typed one, on a card that says who asked."""
+    copilot = holder.get("copilot")
+    if copilot is None:
+        raise ValueError("Murmury is not listening to a call yet")
+    card = new_card()
+    run_answer(copilot, bridge, card, question, "", time.perf_counter(), by=app)
+    answered = [q for q in mcp_server.CALL.questions(after=card - 1, limit=100) if q["number"] == card]
+    if not answered:
+        raise ValueError("Murmury did not take this as a question to answer from the documents")
+    return answered[0]
 
 
 def allowed_apps(prefs) -> list[str]:
@@ -881,12 +984,14 @@ def allowed_apps(prefs) -> list[str]:
     return [app for app in apps if isinstance(app, str)] if isinstance(apps, list) else []
 
 
-def start_mcp_server(args, bridge: Bridge) -> mcp_server.Server | None:
+def start_mcp_server(args, bridge: Bridge, holder: dict | None = None,
+                     materials: AddedMaterial | None = None) -> mcp_server.Server | None:
     """Let other apps on this computer read the call, when the person turned it on and the company allows it."""
     prefs = settings_store()
     asked = args.mcp_server or str(prefs.value("mcp_server/enabled", "false")).lower() == "true"
     transcript = args.mcp_transcript or str(prefs.value("mcp_server/transcript", "false")).lower() == "true"
-    options, why = mcp_server.decide(asked, transcript, managed.load())
+    acting = (getattr(args, "mcp_actions", False) or str(prefs.value("mcp_server/actions", "false")).lower() == "true")
+    options, why = mcp_server.decide(asked, transcript, managed.load(), actions=acting and holder is not None)
     if options is None:
         if asked:
             bridge.status.emit(f"Other apps can't connect: {why}")
@@ -897,8 +1002,10 @@ def start_mcp_server(args, bridge: Bridge) -> mcp_server.Server | None:
 
     access = mcp_server.Access(allowed_apps(prefs), on_ask=bridge.access.emit, on_change=remember)
     try:
+        actions = (mcp_server.Actions(materials.add, lambda app, question: ask_from_app(holder, bridge, app, question))
+                   if options.actions and holder is not None and materials is not None else None)
         server = mcp_server.Server(mcp_server.token() or "", options=options, access=access,
-                                   on_change=bridge.apps.emit).start()
+                                   on_change=bridge.apps.emit, actions=actions).start()
     except Exception as error:  # the port is taken, or the credential store refused the token
         bridge.status.emit(f"Other apps can't connect: {str(error)[:100]}")
         return None

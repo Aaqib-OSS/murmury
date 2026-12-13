@@ -144,6 +144,21 @@ def test_a_subscribed_app_hears_about_each_new_answer(call):
         server.stop()
 
 
+def test_the_stream_works_with_actions_on(call):
+    """The event stream goes over the data resources only, not the action tools (found end to end)."""
+    server = Server(TOKEN, port=0, call=call, options=Options(actions=True)).start()
+    try:
+        session = open_session(server.url)
+        rpc(server.url, session, "resources/subscribe", {"uri": QUESTIONS})
+        stream = Stream(server, session)
+        time.sleep(0.2)
+        call.question(1, "Any discount?")
+        assert stream.notes(1)[0]["params"]["uri"] == QUESTIONS
+        stream.close()
+    finally:
+        server.stop()
+
+
 def test_a_streaming_answer_sends_few_notifications(call, monkeypatch):
     monkeypatch.setattr(mcp_server, "COALESCE", 0.3)
     server = serve(call)

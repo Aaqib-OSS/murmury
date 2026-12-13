@@ -48,12 +48,17 @@ class OpenAICopilot:
         self.client = OpenAI(api_key=key, base_url=provider.base_url, timeout=60 if provider.key_required else 600)
         self.style = style or Style()
         self.model = model
-        self.system = instructions(situation, self.style) + "\n" + GATE + "\n\n" + material
+        self.system = self.documents = instructions(situation, self.style) + "\n" + GATE + "\n\n" + material
         self.history: list[tuple[str, str]] = []
         # optional fields, dropped one by one if the service refuses them
         self.optional = {"stream_options": {"include_usage": True}, **provider.options,
                          **_reasoning(provider.id, model)}
         self.limit_field = "max_completion_tokens" if provider.id == "openai" else "max_tokens"
+
+    def set_added(self, material: str) -> None:
+        """Material other apps added during the call (mcp_server.py add_material), after the documents: services
+        and local servers that reuse the start of a prompt keep reusing it. Empty removes it."""
+        self.system = self.documents + ("\n\n" + material if material else "")
 
     def _call(self, content: str, limit: int):
         import openai

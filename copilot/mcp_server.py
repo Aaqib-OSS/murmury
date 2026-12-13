@@ -7,7 +7,12 @@ as tools and as resources they can subscribe to:
   questions     murmury://call/questions    the questions heard in this call and Murmury's answers, with sources
   transcript    murmury://call/transcript   the last minutes of the call as text; a separate switch, off by default
 
-All of it is read-only. Nothing is saved: the call lives in memory (CallState) and is gone when Murmury closes.
+With a second switch (actions, off by default) apps can also act, and each action shows in Murmury's window:
+
+  add_material  text or a document becomes call material, after the documents; the person can remove it
+  ask           a question to the harness, answered from the call's documents, shown as a card (6 a minute)
+
+Nothing is saved: the call lives in memory (CallState) and is gone when Murmury closes.
 
 The rules:
 - Off by default. It starts only when the person turns it on (the "mcp_server/enabled" preference, or
@@ -20,6 +25,8 @@ The rules:
   allow it, the app sees the list of tools and nothing of the call. The name is the one the app gives; the token
   is what keeps other programs out, the question is so the person always knows who is reading.
 - managed.json can also list the tools other apps may use: {"mcp_server": {"tools": ["call_status"]}}.
+- The actions switch is the person's ("mcp_server/actions", or --mcp-actions): asking spends their key, and added
+  material changes the answers.
 
 Transport: Streamable HTTP with sessions. Each POST gets one JSON body; a GET opens the session's event stream,
 which carries notifications/resources/updated for the resources the app subscribed to, at most about three times
@@ -56,13 +63,17 @@ SESSION_IDLE = 3600             # seconds without a request or an open stream be
 CONNECTED_FOR = 120             # an app that asked something in the last 2 minutes shows as reading the call
 KEEPALIVE = 15                  # seconds between comments on a quiet event stream, to notice a closed app
 COALESCE = 0.3                  # seconds between two notifications on one stream: a streaming answer sends few
+ASKS_PER_MINUTE = 6             # per app: each question costs the person a model call
+MAX_ADDED_TEXT = 100_000        # characters in one add_material
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
 REF = re.compile(r"\[([^\]]{1,60})\]\s*$")  # a fact's source tag, as the window reads it (app.REF)
 
 INSTRUCTIONS = ("Murmury listens to the user's call and answers the questions it hears from the user's documents. "
                 "Use call_status to see whether a call is running, questions for the questions and Murmury's "
                 "answers with their sources, and transcript (when the user allows it) for what was said. Subscribe "
-                "to murmury://call/questions to hear about each new answer.")
+                "to murmury://call/questions to hear about each new answer. When the user turned actions on, "
+                "add_material gives Murmury facts for this call (a CRM record, notes) and ask puts a question "
+                "to it; both show in the user's Murmury window.")
 
 
 def _iso(at: float) -> str:
@@ -109,6 +120,7 @@ class CallState:
             self.service = ""
             self.model = ""
             self.documents: list[str] = []
+            self.added: list[dict] = []  # material other apps added: {"id", "title", "by"}
             self._questions: dict[int, Question] = {}
             self._transcript: deque[tuple[float, str]] = deque(maxlen=TRANSCRIPT_LINES)
             self._bump("call_status", "questions", "transcript")
@@ -117,6 +129,11 @@ class CallState:
         with self._lock:
             self.listening, self.started = True, time.time()
             self.service, self.model, self.documents = service, model, list(documents)
+            self._bump("call_status")
+
+    def set_added(self, added: list[dict]) -> None:
+        with self._lock:
+            self.added = [dict(item) for item in added]
             self._bump("call_status")
 
     def heard(self, line: str, continued: bool = False) -> None:
@@ -172,7 +189,7 @@ class CallState:
         with self._lock:
             return {"listening": self.listening, "started_at": _iso(self.started) if self.started else None,
                     "service": self.service, "model": self.model, "documents": list(self.documents),
-                    "questions": len(self._questions)}
+                    "added": [dict(item) for item in self.added], "questions": len(self._questions)}
 
     def questions(self, after: int = 0, limit: int = 20) -> list[dict]:
         with self._lock:
@@ -191,7 +208,7 @@ TOOLS = {
     "call_status": {
         "title": "Call status",
         "description": "Whether Murmury is listening to a call, which AI service and model answer, the documents "
-                       "loaded for the call and how many questions it heard.",
+                       "loaded for the call, the material other apps added, and how many questions it heard.",
         "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
     },
     "questions": {
@@ -213,7 +230,29 @@ TOOLS = {
                         "description": "How far back to go (default 5)."},
         }, "additionalProperties": False},
     },
+    "add_material": {
+        "title": "Add call material",
+        "description": "Give Murmury facts for the rest of this call: a CRM record, meeting notes, a price list. "
+                       "Send `text`, or `path` to a document on this computer (PDF, Word, Excel, PowerPoint, "
+                       "ODT, RTF, CSV, text). Murmury answers from it after the user's own documents, names it as "
+                       "the source, and shows it in its window, where the user can remove it. Kept in memory only.",
+        "inputSchema": {"type": "object", "properties": {
+            "title": {"type": "string", "maxLength": 80, "description": "A short name, shown as the source."},
+            "text": {"type": "string", "maxLength": MAX_ADDED_TEXT, "description": "The material as text."},
+            "path": {"type": "string", "description": "A document on this computer, instead of text."},
+        }, "additionalProperties": False},
+    },
+    "ask": {
+        "title": "Ask Murmury",
+        "description": "Put a question to Murmury: it answers from the call's documents and added material, with "
+                       "a source on each line, and shows the question and answer as a card in the user's window. "
+                       "Uses the user's AI service; at most 6 questions a minute.",
+        "inputSchema": {"type": "object", "properties": {
+            "question": {"type": "string", "minLength": 1, "maxLength": 1000},
+        }, "required": ["question"], "additionalProperties": False},
+    },
 }
+ACTIONS = ("add_material", "ask")  # off unless the person turned actions on
 
 RESOURCES = {  # the same data as the tools, for apps that subscribe instead of asking again
     "call_status": "murmury://call/status",
@@ -229,21 +268,64 @@ class Options:
 
     transcript: bool = False
     allowed: tuple[str, ...] | None = None
+    actions: bool = False
 
     def tool_names(self) -> list[str]:
         return [name for name in TOOLS
-                if (name != "transcript" or self.transcript) and (self.allowed is None or name in self.allowed)]
+                if (name != "transcript" or self.transcript) and (name not in ACTIONS or self.actions)
+                and (self.allowed is None or name in self.allowed)]
 
 
 def tool_list(options: Options) -> list[dict]:
-    return [{"name": name, **TOOLS[name], "annotations": {"readOnlyHint": True, "openWorldHint": False}}
+    hints = {"add_material": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False,
+                              "openWorldHint": False},
+             "ask": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True}}
+    return [{"name": name, **TOOLS[name],
+             "annotations": hints.get(name, {"readOnlyHint": True, "openWorldHint": False})}
             for name in options.tool_names()]
 
 
 def resource_list(options: Options) -> list[dict]:
     return [{"uri": RESOURCES[name], "name": name, "title": TOOLS[name]["title"],
              "description": TOOLS[name]["description"], "mimeType": "application/json"}
-            for name in options.tool_names()]
+            for name in options.tool_names() if name in RESOURCES]
+
+
+class Actions:
+    """What the app does for add_material and ask. `add(app, title, text, path)` and `ask(app, question)` return
+    what the tool answers, or raise ValueError with a message for the app. Questions are limited per app."""
+
+    def __init__(self, add: Callable[[str, str, str | None, str | None], dict], ask: Callable[[str, str], dict]):
+        self._add, self._ask = add, ask
+        self._lock = threading.Lock()
+        self._asked: dict[str, deque[float]] = {}
+
+    def add(self, app: str, arguments: dict) -> dict:
+        title, text, path = arguments.get("title", ""), arguments.get("text"), arguments.get("path")
+        if not isinstance(title, str) or len(title) > 80:
+            raise ValueError("title must be text of at most 80 characters")
+        if (text is None) == (path is None):
+            raise ValueError("send either text or path")
+        if text is not None and (not isinstance(text, str) or not text.strip() or len(text) > MAX_ADDED_TEXT):
+            raise ValueError(f"text must be from 1 to {MAX_ADDED_TEXT:,} characters")
+        if path is not None and (not isinstance(path, str) or not path.strip()):
+            raise ValueError("path must name a document on this computer")
+        return self._add(app, title, text, path)
+
+    def ask(self, app: str, arguments: dict) -> dict:
+        question = arguments.get("question")
+        if not isinstance(question, str) or not question.strip() or len(question) > 1000:
+            raise ValueError("question must be from 1 to 1,000 characters")
+        now = time.time()
+        with self._lock:
+            times = self._asked.setdefault(app, deque())
+            while times and times[0] < now - 60:
+                times.popleft()
+            if len(times) >= ASKS_PER_MINUTE:
+                raise ValueError(f"at most {ASKS_PER_MINUTE} questions a minute: try again in "
+                                 f"{int(times[0] + 61 - now)} s")
+            times.append(now)
+        return self._ask(app, " ".join(question.split()))
 
 
 class Access:
@@ -387,7 +469,8 @@ def _refusal(app: str, state: str) -> str:
 
 
 def handle(message: Any, call: CallState = CALL, options: Options = Options(), *,
-           app: str = "", access: Access | None = None, session: Session | None = None) -> dict | None:
+           app: str = "", access: Access | None = None, session: Session | None = None,
+           actions: Actions | None = None) -> dict | None:
     """One JSON-RPC message in, the response out; None for a notification or a response, which get no answer.
     Without `access` every app is allowed (tests); with it, the call's data waits for the person's answer."""
     if not isinstance(message, dict) or message.get("jsonrpc") != "2.0":
@@ -416,6 +499,18 @@ def handle(message: Any, call: CallState = CALL, options: Options = Options(), *
                 raise RpcError(-32602, "arguments must be an object")
             if (now := state()) != "allowed":
                 result = {"content": [{"type": "text", "text": _refusal(app, now)}], "isError": True}
+            elif name in ACTIONS:
+                if unknown := set(arguments) - set(TOOLS[name]["inputSchema"]["properties"]):
+                    raise RpcError(-32602, f"unknown argument: {sorted(unknown)[0]}")
+                try:
+                    if actions is None:
+                        raise ValueError("Murmury cannot do this right now")
+                    data = (actions.add if name == "add_material" else actions.ask)(app or "An app", arguments)
+                except ValueError as error:  # the app gets the reason, as a tool error it can act on
+                    result = {"content": [{"type": "text", "text": str(error)}], "isError": True}
+                else:
+                    result = {"content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}],
+                              "structuredContent": data, "isError": False}
             else:
                 data = _read(name, arguments, call)
                 result = {"content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}],
@@ -551,7 +646,8 @@ class _Handler(BaseHTTPRequestHandler):
         if not go:
             return
         response = handle(message, server.call, server.options, app=session.app if session else "An app",
-                          access=server.access if session else None, session=session)
+                          access=server.access if session else None, session=session,
+                          actions=server.actions if session else None)
         if response is None:
             self._send(202)
         else:
@@ -587,8 +683,8 @@ class _Handler(BaseHTTPRequestHandler):
                 if server.stopping.is_set() or server.sessions.get(session.id, touch=False) is not session:
                     break
                 allowed = server.access is None or server.access.check_quiet(session.app) == "allowed"
-                changed = [RESOURCES[name] for name in server.options.tool_names()
-                           if now[name] != seen[name] and RESOURCES[name] in session.subscribed] if allowed else []
+                changed = [RESOURCES[name] for name in server.options.tool_names() if name in RESOURCES
+                           and now[name] != seen[name] and RESOURCES[name] in session.subscribed] if allowed else []
                 seen = now
                 for uri in changed:
                     note = {"jsonrpc": "2.0", "method": "notifications/resources/updated", "params": {"uri": uri}}
@@ -620,8 +716,8 @@ class _HTTPServer(ThreadingHTTPServer):
     allow_reuse_address = False  # never share the port with another program
 
     def __init__(self, port: int, token: str, call: CallState, options: Options, access: Access | None,
-                 on_change: Callable[[], None] | None):
-        self.token, self.call, self.options, self.access = token, call, options, access
+                 on_change: Callable[[], None] | None, actions: Actions | None):
+        self.token, self.call, self.options, self.access, self.actions = token, call, options, access, actions
         self.sessions, self.stopping, self._on_change = Sessions(), threading.Event(), on_change
         super().__init__(("127.0.0.1", port), _Handler)
 
@@ -635,11 +731,12 @@ class Server:
     apps reading the call may have changed: the window then asks connected()."""
 
     def __init__(self, token: str, port: int = DEFAULT_PORT, call: CallState = CALL, options: Options = Options(),
-                 access: Access | None = None, on_change: Callable[[], None] | None = None):
+                 access: Access | None = None, on_change: Callable[[], None] | None = None,
+                 actions: Actions | None = None):
         if len(token) < 16:
             raise ValueError("the token must be at least 16 characters")
         self.access, self.tools = access, options.tool_names()
-        self._http = _HTTPServer(port, token, call, options, access, on_change)
+        self._http = _HTTPServer(port, token, call, options, access, on_change, actions)
         self.port = self._http.server_address[1]
         self.url = f"http://127.0.0.1:{self.port}/mcp"
         self._thread = threading.Thread(target=self._http.serve_forever, name="murmury-mcp-server", daemon=True)
@@ -682,7 +779,7 @@ def token(create: bool = True) -> str | None:
     return made
 
 
-def decide(asked: bool, transcript: bool, company) -> tuple[Options | None, str]:
+def decide(asked: bool, transcript: bool, company, actions: bool = False) -> tuple[Options | None, str]:
     """Whether to start the server and with which tools: (options, "") to start, (None, why) not to.
     `company` is managed.load(): a file with an error allows nothing, {"enabled": false} blocks it."""
     policy = company.mcp_server if company else None
@@ -693,7 +790,7 @@ def decide(asked: bool, transcript: bool, company) -> tuple[Options | None, str]
     if not asked:
         return None, "turned off"
     allowed = tuple(policy["tools"]) if policy is not None and "tools" in policy else None
-    options = Options(transcript=transcript, allowed=allowed)
+    options = Options(transcript=transcript, allowed=allowed, actions=actions)
     if not options.tool_names():
         return None, "your organization allows none of the tools"
     return options, ""

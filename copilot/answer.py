@@ -243,6 +243,11 @@ class Copilot:
             {"type": "text", "text": material, "cache_control": {"type": "ephemeral", "ttl": "1h"}},
         ]
 
+    def set_added(self, material: str) -> None:
+        """Material other apps added during the call (mcp_server.py add_material), after the cached documents:
+        the cache still holds, and only the added text is read uncached. Empty removes it."""
+        self.system = self.system[:2] + ([{"type": "text", "text": material}] if material else [])
+
     def warm(self) -> Usage:
         """Write the material to the cache before the call, so the first question is fast."""
         usage = Usage()
