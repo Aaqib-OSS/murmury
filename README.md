@@ -255,11 +255,19 @@ credentials, so a call sees only what they may already see. What it reads stays 
 material next to the documents you dropped.
 
 The easiest way is the **Sources** page, in the sidebar of Murmury's home screen. Paste a server's address or
-its JSON (as other MCP apps take it), or add a ready one: **Microsoft Learn** needs no sign-in and searches
-Microsoft's official documentation for a topic you choose before each call. Each server shows whether it connects
-and what Murmury can read from it; a token you paste goes to the credential store, never into the file, and a
-server that runs a program on your computer is added only after you confirm it. Servers set by your organization
-are shown but cannot be removed.
+its JSON (as other MCP apps take it), or add a ready one: **Microsoft Learn** needs no account, **Notion** asks
+you to sign in. Each server shows its icon, whether it connects and what Murmury can read from it; a token you
+paste goes to the credential store, never into the file, and a server that runs a program on your computer is
+added only after you confirm it. Servers set by your organization are shown but cannot be removed.
+
+**Signing in.** When a server needs an account, its row shows **Sign in**: your browser opens, you sign in there
+(never in Murmury), and the tokens go to the credential store and are refreshed when they expire. This is the MCP
+authorization flow other MCP apps use (OAuth with PKCE, the answer coming back to `http://127.0.0.1`). Murmury
+registers itself when the server allows it, as Notion does. Servers whose company must register the app first,
+such as Microsoft 365 or Google Workspace, take a client ID from IT: `"oauth": {"clientId": "...",
+"clientSecret": "${keychain:...}"}` on the server, in `mcp.json` or in `managed.json` for everyone. When a server
+searches rather than lists documents, Murmury asks what to look up before each call and uses only a tool the server
+marks read-only. `"icon"` on a server names the website whose icon to show, when the server gives none.
 
 Under the hood the servers live in `mcp.json`, in the shape other MCP apps use (macOS
 `~/Library/Application Support/Murmury/mcp.json`, Windows `%APPDATA%\Murmury\mcp.json`, Linux

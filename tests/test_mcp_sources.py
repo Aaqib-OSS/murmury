@@ -197,9 +197,27 @@ def test_check_counts_the_lookups_and_refuses_a_tool_that_is_not_read_only():
     assert not bad.ok and "delete_all" in bad.text
 
 
-def test_check_says_when_a_server_gives_murmury_nothing(tmp_path):
-    status = sources.check("Empty", {**FAKE, "list_resources": False})
-    assert not status.ok and "reads nothing" in status.text
+def test_check_offers_a_lookup_when_a_server_only_searches():
+    status = sources.check("Search only", {**FAKE, "list_resources": False})
+    assert not status.ok and "choose what to look up" in status.text
+    assert status.search == [("lookup", "query")]
+
+
+@pytest.mark.parametrize("tools, found", [
+    ([{"name": "search", "annotations": {"readOnlyHint": True},
+       "inputSchema": {"properties": {"q": {"type": "string"}}, "required": ["q"]}}], [("search", "q")]),
+    ([{"name": "search", "annotations": {"readOnlyHint": False},
+       "inputSchema": {"properties": {"query": {"type": "string"}}}}], []),
+    ([{"name": "fetch", "annotations": {"readOnlyHint": True},
+       "inputSchema": {"properties": {"query": {"type": "string"}, "id": {"type": "string"}}, "required": ["id"]}}],
+     []),
+    ([{"name": "ask", "annotations": {"readOnlyHint": True}, "inputSchema": {"properties": {"question": {
+        "type": "string"}}}}, {"name": "docs_search", "annotations": {"readOnlyHint": True},
+                               "inputSchema": {"properties": {"query": {"type": "string"}}}}],
+     [("docs_search", "query"), ("ask", "question")]),
+])
+def test_only_read_only_tools_that_take_words_can_be_a_lookup(tools, found):
+    assert sources.search_tools(tools) == found
 
 
 def test_check_reports_a_server_that_does_not_start():
@@ -236,8 +254,10 @@ def qapp():
 
 
 @pytest.fixture
-def page(qapp):
+def page(qapp, monkeypatch):
     from copilot.sources_page import SourcesPage
+
+    monkeypatch.setattr(sources, "icon", lambda spec, server_icons=None: None)  # no network for icons
 
     asked = []
     page = SourcesPage(confirm=lambda programs: asked.append(programs) or True, ask=lambda title: "Teams Rooms")
@@ -249,7 +269,7 @@ def page(qapp):
 def wait_checked(qapp, page, name):
     for _ in range(200):
         qapp.processEvents()
-        if page.state.get(name, (None,))[0] is not None:
+        if page.state.get(name):
             return page.state[name]
         time.sleep(0.05)
     raise AssertionError(f"{name} was never checked")
@@ -277,7 +297,8 @@ def test_pasting_a_server_adds_it_after_the_person_confirms_the_program(page, qa
     assert saved(tmp_path) == {"Handbook": FAKE}
     assert page.form.isHidden() and "Handbook" in texts(page.list)
     page.check("Handbook")
-    assert wait_checked(qapp, page, "Handbook") == (True, "Connected · 2 documents")
+    status = wait_checked(qapp, page, "Handbook")
+    assert status.ok and status.text == "Connected · 2 documents"
     assert "Connected · 2 documents" in texts(page.list)
 
 
@@ -297,17 +318,20 @@ def test_a_bad_paste_is_explained_in_the_form(page):
     assert "Not an address" in page.form_note.text() and not page.form.isHidden()
 
 
-def test_microsoft_learn_is_added_with_what_to_look_up(page, tmp_path, monkeypatch):
+def test_a_ready_server_is_added_then_asks_what_to_look_up(page, qapp, tmp_path, monkeypatch):
     checked = []
     monkeypatch.setattr(page, "check", checked.append)  # no network in the tests
     from copilot.sources_page import READY
 
-    page.add_ready(*READY[0][:1], READY[0][2], READY[0][3])
+    page.add_ready(READY[0][0], READY[0][2])
+    assert saved(tmp_path)["Microsoft Learn"]["url"] == "https://learn.microsoft.com/api/mcp"
+    assert checked == ["Microsoft Learn"] and "Notion" in texts(page.ready)
 
-    assert saved(tmp_path)["Microsoft Learn"] == {
-        "url": "https://learn.microsoft.com/api/mcp",
-        "tools": [{"name": "microsoft_docs_search", "arguments": {"query": "Teams Rooms"}, "title": "Teams Rooms"}]}
-    assert checked == ["Microsoft Learn"] and page.ready.isHidden()
+    # the check finds a read-only search tool and no lookup yet: Murmury asks, unasked
+    page._checked("Microsoft Learn", sources.Status(False, "Connected · choose what to look up before each call",
+                                                    search=[("microsoft_docs_search", "query")]))
+    assert saved(tmp_path)["Microsoft Learn"]["tools"] == [
+        {"name": "microsoft_docs_search", "arguments": {"query": "Teams Rooms"}, "title": "Teams Rooms"}]
     assert "learn.microsoft.com · looks up: Teams Rooms" in texts(page.list)
 
 

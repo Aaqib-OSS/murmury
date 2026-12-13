@@ -27,6 +27,14 @@ class McpError(RuntimeError):
     """The server answered with an error, did not answer in time, or broke the protocol."""
 
 
+class NeedsSignIn(McpError):
+    """The server answered 401: the person has to sign in (see mcp_oauth.py). Carries its WWW-Authenticate."""
+
+    def __init__(self, challenge: str = ""):
+        super().__init__("the server answered HTTP 401: sign in needed")
+        self.challenge = challenge
+
+
 class _Transport:
     def request(self, message: dict, timeout: float) -> dict:
         raise NotImplementedError
@@ -125,6 +133,8 @@ class HttpTransport(_Transport):
                 self.session = response.headers.get("Mcp-Session-Id") or self.session
                 return response.headers.get("Content-Type", ""), response.read()
         except urllib.error.HTTPError as error:
+            if error.code == 401:
+                raise NeedsSignIn(error.headers.get("WWW-Authenticate", "")) from error
             raise McpError(f"the server answered HTTP {error.code}") from error
         except (urllib.error.URLError, TimeoutError, OSError) as error:
             reason = getattr(error, "reason", error)

@@ -88,8 +88,13 @@ class McpServer:
 
         spec = self.spec
         if spec.get("url"):
+            from ..mcp_oauth import access_token
+
             headers = {str(k): expand(str(v)) for k, v in (spec.get("headers") or {}).items()}
-            return HttpTransport(expand(str(spec["url"])), headers)
+            url = expand(str(spec["url"]))
+            if not any(k.lower() == "authorization" for k in headers) and (token := access_token(self.server, url)):
+                headers["Authorization"] = f"Bearer {token}"  # the person signed in on the Sources page
+            return HttpTransport(url, headers)
         if spec.get("command"):
             env = {str(k): expand(str(v)) for k, v in (spec.get("env") or {}).items()}
             return StdioTransport(expand(str(spec["command"])), [expand(str(a)) for a in spec.get("args") or []],
@@ -97,7 +102,7 @@ class McpServer:
         raise ValueError("needs a command or a url")
 
     def fetch(self, config: Mapping[str, str]) -> list[Source]:
-        from ..mcp_client import Client, McpError
+        from ..mcp_client import Client, McpError, NeedsSignIn
 
         sources: list[Source] = []
         problems: list[str] = []
@@ -151,6 +156,8 @@ class McpServer:
                             name, call.get("arguments") or {}, tools))
                     except McpError as error:
                         problems.append(str(error))
+        except NeedsSignIn:
+            return sources + [Source(self.name, "mcp", "", warning="sign in first, on the Sources page")]
         except McpError as error:
             return sources + [Source(self.name, "mcp", "", warning=str(error))]
         if problems:

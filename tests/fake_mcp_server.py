@@ -17,7 +17,8 @@ NOTES = {
 }
 HIDDEN = {"file:///secret.md": "Discount ceiling: 15 percent."}
 TOOLS = [
-    {"name": "lookup", "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": True}},
+    {"name": "lookup", "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}},
+     "annotations": {"readOnlyHint": True}},
     {"name": "delete_all", "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": False}},
     {"name": "unmarked", "inputSchema": {"type": "object"}},
 ]
