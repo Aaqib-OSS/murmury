@@ -254,7 +254,14 @@ read-only: Murmury reads resources, and calls a tool only when the server marks 
 credentials, so a call sees only what they may already see. What it reads stays in memory and becomes call
 material next to the documents you dropped.
 
-List the servers in `mcp.json`, in the shape other MCP apps use (macOS
+The easiest way is the **Sources** page, in the sidebar of Murmury's home screen. Paste a server's address or
+its JSON (as other MCP apps take it), or add a ready one: **Microsoft Learn** needs no sign-in and searches
+Microsoft's official documentation for a topic you choose before each call. Each server shows whether it connects
+and what Murmury can read from it; a token you paste goes to the credential store, never into the file, and a
+server that runs a program on your computer is added only after you confirm it. Servers set by your organization
+are shown but cannot be removed.
+
+Under the hood the servers live in `mcp.json`, in the shape other MCP apps use (macOS
 `~/Library/Application Support/Murmury/mcp.json`, Windows `%APPDATA%\Murmury\mcp.json`, Linux
 `~/.config/murmury/mcp.json`):
 

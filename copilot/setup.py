@@ -67,6 +67,12 @@ QPushButton#help:hover { color: $text; border-color: $secondary; }
 QLabel#subtitle { color: $secondary; font-size: 12px; }
 QLabel#section { color: $text; font-size: 13px; font-weight: 600; }
 QLabel#muted { color: $secondary; font-size: 12px; }
+QLabel#ok { color: $accent; font-size: 12px; }
+QLabel#bad { color: $danger; font-size: 12px; }
+QPushButton#nav { background: transparent; border: none; border-radius: 6px; color: $text; font-size: 13px;
+    padding: 6px 10px; text-align: left; }
+QPushButton#nav:hover { background: $button_hover; }
+QPushButton#nav:checked { background: $seg_on; border: 1px solid $seg_on_border; font-weight: 600; }
 QLabel#file { color: $text; font-size: 13px; }
 QComboBox, QSpinBox, QLineEdit { color: $text; }
 QLineEdit { background: $input; border: 1px solid $input_border; border-radius: 6px; padding: 3px 8px; }
@@ -939,6 +945,42 @@ class SetupDialog(QDialog):
         return calls
 
     def build_home(self) -> QWidget:
+        """The home screen: a sidebar (Calls, Sources) and the page it picks (#201)."""
+        from .sources_page import SourcesPage
+
+        home = QWidget()
+        row = QHBoxLayout(home)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(18)
+        side = QVBoxLayout()
+        side.setSpacing(2)
+        self.home_pages = QStackedWidget()
+        self.home_pages.addWidget(self.build_calls())
+        self.sources_page = SourcesPage()
+        self.home_pages.addWidget(self.sources_page)
+        self.nav: list[QPushButton] = []
+        for index, (name, tip) in enumerate([("Calls", "Your calls"),
+                                             ("Sources", "The company documents Murmury reads, through MCP")]):
+            button = QPushButton(name, objectName="nav", checkable=True, cursor=Qt.CursorShape.PointingHandCursor)
+            button.setToolTip(tip)
+            button.setFixedWidth(132)
+            button.clicked.connect(lambda _=False, i=index: self.show_home_page(i))
+            side.addWidget(button)
+            self.nav.append(button)
+        self.nav[0].setChecked(True)
+        side.addStretch(1)
+        row.addLayout(side)
+        row.addWidget(self.home_pages, 1)
+        return home
+
+    def show_home_page(self, index: int) -> None:
+        for i, button in enumerate(self.nav):
+            button.setChecked(i == index)
+        if index == 1:
+            self.sources_page.refresh()
+        self.home_pages.setCurrentIndex(index)
+
+    def build_calls(self) -> QWidget:
         page = QWidget()
         v = QVBoxLayout(page)
         v.setContentsMargins(0, 0, 0, 0)
