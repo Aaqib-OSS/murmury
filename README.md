@@ -281,6 +281,13 @@ sits in the file. At most 50 resources and 300,000 characters per server; anythi
 warning. IT can list the servers for everyone as `"mcp_servers"` in `managed.json` (same shape as
 `"mcpServers"`); when the file is locked, people's own `mcp.json` is ignored.
 
+#### Other apps follow the call
+
+Murmury is also an MCP server for apps on the same computer: Claude Code, Cursor, n8n or your own agent can read
+the questions and answers while you are on a call, and, if you allow it, add material and ask Murmury questions.
+Turn on **Other apps can follow the call** on the setup screen and press **Copy settings**. Off by default, you
+allow each app, and IT can turn it off in `managed.json`. See [docs/mcp-server.md](docs/mcp-server.md).
+
 ### Setup
 
 ```bash

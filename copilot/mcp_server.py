@@ -797,8 +797,10 @@ def decide(asked: bool, transcript: bool, company, actions: bool = False) -> tup
 
 
 def client_config(url: str, secret: str) -> dict:
-    """The settings to paste into another app: Cursor's mcp.json shape, which most apps accept."""
-    return {"mcpServers": {"murmury": {"url": url, "headers": {"Authorization": f"Bearer {secret}"}}}}
+    """The settings to paste into another app: the mcp.json shape Claude Code and Cursor read. "type" tells Claude
+    Code this is a server over HTTP, not a program to start."""
+    return {"mcpServers": {"murmury": {"type": "http", "url": url,
+                                       "headers": {"Authorization": f"Bearer {secret}"}}}}
 
 
 def main(argv: list[str] | None = None) -> int:

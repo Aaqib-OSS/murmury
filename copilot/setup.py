@@ -686,6 +686,7 @@ class SetupDialog(QDialog):
         self.prepare_n = QSpinBox(minimum=5, maximum=40, value=20, suffix=" questions")
         self.prepare_on.toggled.connect(self.prepare_n.setEnabled)
         call.add("Prepare likely questions first", self.prepare_n, self.prepare_on)
+        self.build_apps(call)
         left.addWidget(call)
         left.addStretch(1)
 
@@ -1289,6 +1290,83 @@ class SetupDialog(QDialog):
         self.check_connection()
 
     # answer style
+    APPS_GUIDE = f"{REPO_URL}/blob/main/docs/mcp-server.md"
+
+    def build_apps(self, group: Group) -> None:
+        """Murmury as an MCP server (mcp_server.py), as rows of `group`: one switch, and when it is on, a row with
+        what else apps may do. Saved at once, for every call. The window grows only while it is on."""
+        from . import mcp_server
+
+        self.apps_on, self.apps_transcript, self.apps_actions = Switch(), Switch(), Switch()
+        label = QLabel("Other apps can follow the call")
+        label.setToolTip("Claude Code, Cursor or your agent, on this computer, read the questions and answers. They "
+                         "connect with a token, and you allow each one the first time. Nothing is saved.")
+        self.apps_on.setToolTip(label.toolTip())
+        guide = QPushButton("Guide", objectName="link", cursor=Qt.CursorShape.PointingHandCursor)
+        guide.setToolTip("How to connect Claude Code, Cursor or n8n, and what IT can fix")
+        guide.clicked.connect(lambda: QDesktopServices.openUrl(QUrl(self.APPS_GUIDE)))
+        self.apps_copy = QPushButton("Copy settings", objectName="link", cursor=Qt.CursorShape.PointingHandCursor)
+        self.apps_copy.setToolTip("The address and token to paste into the other app's MCP settings")
+        self.apps_copy.clicked.connect(self.copy_app_settings)
+        group.add(label, guide, self.apps_copy, self.apps_on)
+        self.apps_transcript.setToolTip("The last minutes of the call as text, kept in memory only")
+        self.apps_actions.setToolTip("They give Murmury facts for this call and ask it questions, which use your AI "
+                                     "service; each shows in Murmury's window")
+        self.apps_more = group.add("They can also", QLabel("read what is said"), self.apps_transcript,
+                                   QLabel("add material and ask"), self.apps_actions)
+        self.apps_more_rule = group.box.itemAt(group.box.indexOf(self.apps_more) - 1).widget()
+        self.apps_note = QLabel("", objectName="muted", wordWrap=True)
+        group.box.addWidget(self.apps_note)
+        for switch, key in ((self.apps_on, "enabled"), (self.apps_transcript, "transcript"),
+                            (self.apps_actions, "actions")):
+            switch.setChecked(str(self.settings.value(f"mcp_server/{key}", "false")).lower() == "true")
+            switch.toggled.connect(lambda on, key=key: self.set_apps(key, on))
+        # what the company decided wins: a switch it turned off cannot be turned on here
+        options, why = mcp_server.decide(True, True, self.managed, actions=True)
+        self.apps_blocked = why if options is None else ""
+        self.apps_allowed = set(options.tool_names() if options else [])
+        if self.apps_blocked:
+            self.apps_on.blockSignals(True)  # shown off, while the person's own choice stays saved
+            self.apps_on.setChecked(False)
+            self.apps_on.blockSignals(False)
+            self.apps_on.setEnabled(False)
+            self.apps_on.setToolTip(why[0].upper() + why[1:])
+        if "transcript" not in self.apps_allowed:
+            self.apps_transcript.setToolTip("Your organization doesn't allow this")
+        if not {"add_material", "ask"} & self.apps_allowed:
+            self.apps_actions.setToolTip("Your organization doesn't allow this")
+        self.show_apps_state()
+
+    def set_apps(self, key: str, on: bool) -> None:
+        self.settings.setValue(f"mcp_server/{key}", "true" if on else "false")
+        self.show_apps_state()
+
+    def show_apps_state(self) -> None:
+        on = self.apps_on.isChecked() and not self.apps_blocked
+        self.apps_transcript.setEnabled(on and "transcript" in self.apps_allowed)
+        self.apps_actions.setEnabled(on and bool({"add_material", "ask"} & self.apps_allowed))
+        self.apps_copy.setVisible(on)
+        self.apps_more.setVisible(on)
+        self.apps_more_rule.setVisible(on)
+        note = (f"Off: {self.apps_blocked}." if self.apps_blocked else
+                "Starts with the next call: paste the settings into the other app." if on else "")
+        self.apps_note.setText(note)
+        self.apps_note.setVisible(bool(note))
+
+    def copy_app_settings(self) -> None:
+        """The address and token, as the other app's MCP settings, on the clipboard. Never shown on screen."""
+        from . import mcp_server
+
+        try:
+            secret = mcp_server.token()
+        except Exception as error:  # the credential store refused
+            self.apps_note.setText(f"Could not make the token: {str(error)[:80]}")
+            return
+        config = mcp_server.client_config(f"http://127.0.0.1:{mcp_server.DEFAULT_PORT}/mcp", secret or "")
+        QGuiApplication.clipboard().setText(json.dumps(config, indent=2))
+        self.apps_note.setText("Copied. It holds the token, so paste it only into the app's MCP settings.")
+        self.apps_note.show()
+
     def build_style(self) -> QWidget:
         group = Group()
         self.format = Segmented(FORMAT_LABELS)

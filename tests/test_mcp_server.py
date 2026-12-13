@@ -325,7 +325,8 @@ def test_the_token_is_made_once_and_kept_in_the_credential_store(monkeypatch):
     assert len(made) >= 32 and store == {("Murmury", "mcp-server-token"): made}
     assert mcp_server.token() == made
     config = mcp_server.client_config("http://127.0.0.1:47811/mcp", made)
-    assert config["mcpServers"]["murmury"]["headers"]["Authorization"] == f"Bearer {made}"
+    assert config["mcpServers"]["murmury"] == {"type": "http", "url": "http://127.0.0.1:47811/mcp",
+                                               "headers": {"Authorization": f"Bearer {made}"}}
 
 
 # --- the app feeds the call state ----------------------------------------------------------------------------
