@@ -357,7 +357,11 @@ def test_company_servers_have_no_remove_and_a_locked_list_has_no_add(page, tmp_p
 def test_the_home_screen_has_a_sidebar_with_its_five_pages(qapp, monkeypatch):
     from copilot.setup import SetupDialog
 
+    from copilot import theme
+
     monkeypatch.setattr(SetupDialog, "show_tour", lambda self: None)  # a modal that would wait forever
+    monkeypatch.setattr(SetupDialog, "check_connection", lambda self: None)  # no key check, no network
+    monkeypatch.setattr(theme, "watch", lambda callback: None)  # no dialog left behind in the theme watcher
     dialog = SetupDialog()
     assert [b.text() for b in dialog.nav] == ["Calls", "Sources", "Apps", "Model", "Organization"]
     dialog.show_home_page(1)
