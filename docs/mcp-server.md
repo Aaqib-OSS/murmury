@@ -18,7 +18,7 @@ app the first time it connects.
 Apps can subscribe to the resources and get a notice each time they change, so an agent can follow the call
 live without asking again and again.
 
-Each action shows in Murmury's window: added material appears with the app's name and a **Remove** button, and a
+Each action shows in Murmury's window: added material is counted in the apps line and listed with a **Remove** button, and a
 question asked by an app shows as a card that says which app asked. Asking uses your own AI service, so it is
 billed like your own questions.
 
@@ -79,8 +79,9 @@ reach it.
 
 The first time an app connects, Murmury's window asks: "Claude Code wants to read this call". Press **Allow** or
 **Deny**. Until you allow it, the app sees the list of tools and nothing of the call. Murmury remembers the apps
-you allowed. While an app is reading, the window shows "Reading this call: Claude Code · Stop"; **Stop** cuts it
-off until Murmury restarts.
+you allowed. While apps are reading, the window shows one line, like "2 apps reading · 1 added". **Show** opens
+the list under it: each app with **Stop**, which cuts it off until Murmury restarts, and each material an app
+added with **Remove**.
 
 The **Apps** page lists the apps you allowed, what each may do and when each last connected. **Remove** forgets
 one: the next time it connects, Murmury asks again. Murmury keeps only the app's name and that time, never what

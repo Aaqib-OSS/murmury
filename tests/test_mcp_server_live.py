@@ -333,13 +333,56 @@ def test_the_window_asks_allow_or_deny_one_app_at_a_time(window):
     assert decided[-1] == ("Cursor", False) and win.access_bar.isHidden()
 
 
-def test_the_window_shows_who_reads_the_call_and_stop_ends_it(window):
+def list_texts(win) -> list[str]:
+    """The list's rows as laid out now: each row's text, then its button."""
+    texts = []
+    for i in range(win.apps_list_box.count()):
+        line = win.apps_list_box.itemAt(i).widget().layout()
+        texts += [line.itemAt(j).widget().text() for j in range(line.count())]
+    return texts
+
+
+def test_the_window_shows_who_reads_the_call_in_one_line_and_stop_ends_it(window):
     win, fake, _, stopped = window
     fake.apps.extend(["Claude Code", "n8n"])
     win.refresh_apps()
-    assert not win.apps_row.isHidden() and win.apps_text.text() == "Reading this call: Claude Code, n8n"
+    assert not win.apps_row.isHidden() and win.apps_text.text() == "2 apps reading"
+    assert win.apps_list.isHidden() and win.apps_toggle.text() == "Show"  # compact until asked
+
+    win.toggle_apps_list()
+    assert not win.apps_list.isHidden() and win.apps_toggle.text() == "Hide"
+    assert list_texts(win) == ["Claude Code is reading this call", "Stop", "n8n is reading this call", "Stop"]
+    win.stop_app("n8n")
+    assert stopped == ["n8n"] and win.apps_text.text() == "Claude Code is reading"
     win.stop_apps()
-    assert stopped == ["Claude Code", "n8n"] and win.apps_row.isHidden()
+    assert stopped == ["n8n", "Claude Code"] and win.apps_row.isHidden() and win.apps_list.isHidden()
+
+
+def test_apps_and_what_they_added_share_the_line(window):
+    win, fake, _, _ = window
+    fake.apps.append("Claude Code")
+    win.refresh_apps()
+    win.on_added(1, "Claude Code", "Acme account")
+    win.on_added(2, "Claude Code", "Price list")
+    assert win.apps_text.text() == "Claude Code is reading · 2 added"
+    win.toggle_apps_list()
+    assert "Claude Code added “Price list”" in list_texts(win)
+    win.remove_added(1)
+    assert win.apps_text.text() == "Claude Code is reading · 1 added" and list(win.added_rows) == [2]
+    fake.apps.clear()
+    win.refresh_apps()
+    assert win.apps_text.text() == "1 added" and not win.apps_row.isHidden()  # material stays until removed
+
+
+def test_the_folded_window_hides_the_line_and_unfolding_brings_it_back(window):
+    win, fake, _, _ = window
+    fake.apps.append("Cursor")
+    win.refresh_apps()
+    win.toggle_apps_list()
+    win.toggle_compact()
+    assert win.apps_row.isHidden() and win.apps_list.isHidden()
+    win.toggle_compact()
+    assert not win.apps_row.isHidden() and not win.apps_list.isHidden()
 
 
 def test_a_question_unfolds_the_folded_window(window):

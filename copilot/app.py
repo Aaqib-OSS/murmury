@@ -336,19 +336,26 @@ class Window(QWidget):
         self.access_bar, self.access_text = self.notice_row(("Allow", lambda: self.answer_access(True)),
                                                             ("Deny", lambda: self.answer_access(False)))
         box.addWidget(self.access_bar)
-        self.apps_row, self.apps_text = self.notice_row(("Stop", self.stop_apps))
+        # the apps reading the call and the material they added: one compact line, its list opens below it
+        self.apps_row, self.apps_text = self.notice_row(("Show", self.toggle_apps_list))
+        self.apps_toggle = self.apps_row.findChild(QPushButton)
         box.addWidget(self.apps_row)
+        self.apps_list = QFrame(objectName="notice")
+        self.apps_list_box = QVBoxLayout(self.apps_list)
+        self.apps_list_box.setContentsMargins(8, 2, 8, 2)
+        self.apps_list_box.setSpacing(0)
+        self.apps_list.hide()
+        box.addWidget(self.apps_list)
+        self.apps_open = False
+        self.reading: list[str] = []
         self.apps_timer = QTimer(self, interval=10_000)  # an app idle for 2 minutes leaves the list
         self.apps_timer.timeout.connect(self.refresh_apps)
         bridge.access.connect(self.on_access)
         bridge.apps.connect(self.refresh_apps)
-        # material other apps added: one line each, with Remove
+        # material other apps added, listed with the apps, each with Remove
         self.materials: AddedMaterial | None = None
-        self.added_rows: dict[int, QFrame] = {}
-        self.added_box = QVBoxLayout()
-        self.added_box.setContentsMargins(0, 0, 0, 0)
-        self.added_box.setSpacing(4)
-        box.addLayout(self.added_box)
+        self.added: dict[int, tuple[str, str]] = {}  # number: (app, title)
+        self.added_rows: dict[int, QWidget] = {}
         bridge.added.connect(self.on_added)
         self._notice_session_closed = False
         dismissed = settings_store().value("transcription_notice_dismissed") == "true"
@@ -427,23 +434,73 @@ class Window(QWidget):
     def refresh_apps(self) -> None:
         from .apps_page import remember_seen
 
-        apps = self.mcp.connected() if self.mcp else []
-        remember_seen(apps)  # for "Last connected" on the Apps page; never what the app read
-        self.apps_text.setText(f"Reading this call: {', '.join(apps)}")
-        self.apps_row.setVisible(bool(apps) and not self.compact)
+        self.reading = self.mcp.connected() if self.mcp else []
+        remember_seen(self.reading)  # for "Last connected" on the Apps page; never what the app read
+        self.show_apps()
+
+    def apps_line(self) -> str:
+        """The compact line: who reads the call and how much they added, like "2 apps · 1 added"."""
+        parts = []
+        if len(self.reading) == 1:
+            parts.append(f"{self.reading[0]} is reading")
+        elif self.reading:
+            parts.append(f"{len(self.reading)} apps reading")
+        if self.added:
+            parts.append(f"{len(self.added)} added")
+        return " · ".join(parts)
+
+    def show_apps(self) -> None:
+        """The line, and its list rebuilt: each app with Stop, each added material with Remove."""
+        while self.apps_list_box.count():
+            if widget := self.apps_list_box.takeAt(0).widget():
+                widget.deleteLater()
+        self.added_rows.clear()
+        for name in self.reading:
+            self.apps_list_box.addWidget(self.list_row(f"{name} is reading this call", "Stop",
+                                                       lambda _=False, n=name: self.stop_app(n)))
+        for number, (name, title) in self.added.items():
+            row = self.list_row(f"{name} added \u201c{title}\u201d", "Remove",
+                                lambda _=False, n=number: self.remove_added(n))
+            self.added_rows[number] = row
+            self.apps_list_box.addWidget(row)
+        line = self.apps_line()
+        self.apps_text.setText(line)
+        shown = bool(line) and not self.compact
+        self.apps_row.setVisible(shown)
+        self.apps_list.setVisible(shown and self.apps_open)
+        self.apps_toggle.setText("Hide" if self.apps_open else "Show")
+
+    def list_row(self, text: str, action: str, slot) -> QWidget:
+        row = QWidget()
+        line = QHBoxLayout(row)
+        line.setContentsMargins(0, 2, 0, 2)
+        line.setSpacing(6)
+        line.addWidget(QLabel(text, objectName="noticetext", wordWrap=True), 1)
+        button = QPushButton(action, objectName="noticelink")
+        button.setCursor(Qt.CursorShape.PointingHandCursor)
+        button.clicked.connect(slot)
+        line.addWidget(button)
+        return row
+
+    def toggle_apps_list(self) -> None:
+        self.apps_open = not self.apps_open
+        self.show_apps()
 
     def on_added(self, number: int, app: str, title: str) -> None:
-        row, text = self.notice_row(("Remove", lambda: self.remove_added(number)))
-        text.setText(f"{app} added \u201c{title}\u201d for this call.")
-        row.show()
-        self.added_rows[number] = row
-        self.added_box.addWidget(row)
+        self.added[number] = (app, title)
+        self.show_apps()
 
     def remove_added(self, number: int) -> None:
         if self.materials:
             self.materials.remove(number)
-        if row := self.added_rows.pop(number, None):
-            row.deleteLater()
+        self.added.pop(number, None)
+        self.show_apps()
+
+    def stop_app(self, app: str) -> None:
+        """Stop: the app is refused until Murmury restarts, and its connection ends."""
+        if self.mcp:
+            self.mcp.stop_app(app)
+        self.refresh_apps()
 
     def stop_apps(self) -> None:
         for app in self.mcp.connected() if self.mcp else []:
