@@ -469,7 +469,7 @@ Murmury on your phone ([#17](https://github.com/GianlucaBave/murmury/issues/17))
 Issues and pull requests are welcome; [CONTRIBUTING.md](CONTRIBUTING.md) has the setup, the map of the
 code, how to take an issue and the rules for AI-assisted work. We look for people who want to see Murmury
 work inside companies: a first pull request is a real piece of working code with its tests, and a draft is
-due within 3 days of taking an issue. Good first steps: a
+due within 24 hours of taking an issue. Good first steps: a
 [level 2](https://github.com/GianlucaBave/murmury/issues?q=is%3Aopen+label%3A%22level+2%22+no%3Aassignee) or
 [level 3](https://github.com/GianlucaBave/murmury/issues?q=is%3Aopen+label%3A%22level+3%22+no%3Aassignee) issue,
 trying it with a service other than Anthropic and reporting what breaks

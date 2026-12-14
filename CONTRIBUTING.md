@@ -13,8 +13,8 @@ port.
 - **A real first contribution.** Your first pull request adds working code with its tests: as a rule of thumb,
   at least about 150 lines that do something, not counting blank lines. A typo, a renamed variable or a few
   tests on their own are not a first contribution. Padding a change to reach the number gets it closed.
-- **A steady pace.** Open a draft pull request within 3 days of being assigned, and push or post an update
-  at least every 5 days. Without that, the issue is unassigned and opens up for someone else.
+- **A steady pace.** Open a draft pull request within 24 hours of being assigned, and push or post an
+  update at least every 2 days. Without that, the issue is unassigned and opens up for someone else.
 - **One step at a time.** One issue per person. Your next issue comes after your first pull request is merged,
   and the bigger pieces (connectors, the Windows build, company features) go to people who have already
   shipped one.
@@ -206,7 +206,7 @@ download). The release build comes from the same script, run by the maintainer t
    draft. It's not first come, first served: the issue goes to the clearest plan, and when plans are close,
    to someone who has already shipped good work here. We usually assign within a day or two.
 2. One issue at a time; the next one after your pull request is merged.
-3. Open a draft pull request within 3 days, and push or post an update at least every 5 days. Without that,
+3. Open a draft pull request within 24 hours, and push or post an update at least every 2 days. Without that,
    the issue is unassigned and opens up again.
 4. Link the issue in the pull request ("Closes #11").
 
