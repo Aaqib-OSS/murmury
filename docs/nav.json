@@ -1,0 +1,10 @@
+{
+  "_about": "The docs sidebar on murmury.pages.dev/docs: groups in order, each a list of page files in docs/ without .md.",
+  "groups": [
+    {"title": "Get started", "pages": ["index", "install", "quickstart", "how-it-works"]},
+    {"title": "Use Murmury", "pages": ["documents", "call-window", "ai-services", "local-models"]},
+    {"title": "Connect your tools", "pages": ["sources", "mcp-json", "mcp-server"]},
+    {"title": "Deploy in your organization", "pages": ["deployment", "managed-settings", "own-model-server", "network", "security"]},
+    {"title": "Reference", "pages": ["reference", "troubleshooting", "changelog"]}
+  ]
+}

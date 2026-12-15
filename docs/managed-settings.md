@@ -1,4 +1,9 @@
-# Managed settings: for IT
+---
+title: Managed settings
+description: Fix Murmury's AI service, sources and outside requests for every computer, with a macOS configuration profile, Group Policy, Intune or a file.
+---
+
+# Managed settings
 
 A company's IT department can fix Murmury's settings for everyone: the AI service and model, the document
 sources, whether other apps may follow a call, and whether Murmury may contact anything outside the company.
@@ -7,6 +12,24 @@ Murmury reads them the way other desktop apps read policy, from a place only an 
 In Murmury, the **Organization** page (home screen, sidebar) shows what it found, where, and what each setting
 fixes. Settings that exist but cannot be read stop every AI service until they are fixed, and the page says why:
 a typo never sends documents to a cloud service by accident.
+
+## Versions
+
+> **Next release:** The configuration profile, the registry value, `%ProgramFiles%` on Windows, the
+> `mcp_server` key and the Organization page come with the next version of the app.
+
+Murmury 0.2 reads one file, with the same keys except `mcp_server`:
+
+| System  | Murmury 0.2 |
+|---------|-------------|
+| macOS   | `/Library/Application Support/Murmury/managed.json` |
+| Windows | `%ProgramData%\Murmury\managed.json` |
+| Linux   | `/etc/murmury/managed.json` |
+
+If you roll out 0.2 on Windows, create `%ProgramData%\Murmury` as an administrator and remove write access
+for users on that folder, because by default any user can create files under `%ProgramData%`. When you move
+to the next release, deploy the registry value below instead: the next release refuses a file in
+`%ProgramData%`.
 
 ## Where Murmury looks
 
@@ -49,7 +72,7 @@ To try settings without installing them, point the `MURMURY_MANAGED_CONFIG` envi
 | `locked` | no | Default `true`: people cannot change the service or its address. |
 | `ca_bundle` | no | The company's certificate authority, for an `https://` server with an internal certificate. |
 | `block_outside_requests` | no | Default `true`: Murmury contacts nothing outside the company (the suggested-models list, source icons). |
-| `mcp_servers` | no | The MCP document servers everyone reads, same shape as `mcp.json` (see the README). People cannot add others. |
+| `mcp_servers` | no | The MCP document servers everyone reads, same shape as `mcpServers` in [`mcp.json`](mcp-json.md). People cannot add others. |
 | `mcp_server` | no | Other apps following the call: `{"enabled": false}` turns it off; `{"tools": ["call_status"]}` limits what they may use. |
 
 Keys Murmury does not know are listed on the Organization page as ignored, so a misspelling is visible.

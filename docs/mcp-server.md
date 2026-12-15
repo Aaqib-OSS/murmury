@@ -1,3 +1,9 @@
+---
+title: Other apps follow the call
+description: Let Claude Code, Cursor, n8n or your own agent read the call and ask Murmury questions, through Murmury's local MCP server.
+since: next
+---
+
 # Other apps follow the call
 
 Murmury can be an MCP server for other apps on the same computer: Claude Code, Cursor, n8n or your company's
@@ -89,7 +95,7 @@ it read.
 
 ## For IT: managed.json
 
-The company's `managed.json` (see [Your company's own server](../README.md#your-companys-own-server) for where it
+The company's `managed.json` (see [Managed settings](managed-settings.md) for where it
 goes) can turn this off for everyone, or limit what apps may use. Add `mcp_server` to the file:
 
 ```json
