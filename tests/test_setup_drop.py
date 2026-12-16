@@ -185,6 +185,70 @@ def test_file_picker_offers_and_accepts_rtf(dialog, tmp_path, monkeypatch):
 
     assert dialog.paths() == [str(path)]
     assert dialog.left_out_label.isHidden()
+
+
+def test_drop_accepts_vtt(dialog, tmp_path):
+    path = tmp_path / "call.vtt"
+    path.write_text("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n<v Alice>Hi.</v>\n", encoding="utf-8")
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(path))])
+    event = QDropEvent(
+        QPointF(), Qt.DropAction.CopyAction, mime,
+        Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+    )
+
+    dialog.dropEvent(event)
+
+    assert dialog.paths() == [str(path)]
+    assert dialog.left_out_label.isHidden()
+
+
+def test_file_picker_offers_and_accepts_vtt(dialog, tmp_path, monkeypatch):
+    path = tmp_path / "call.vtt"
+    path.write_text("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n<v Alice>Hi.</v>\n", encoding="utf-8")
+
+    def select_vtt(_parent, _caption, _directory, name_filter):
+        assert "*.vtt" in name_filter
+        return [str(path)], name_filter
+
+    monkeypatch.setattr(QFileDialog, "getOpenFileNames", select_vtt)
+
+    dialog.add_files()
+
+    assert dialog.paths() == [str(path)]
+    assert dialog.left_out_label.isHidden()
+
+
+def test_drop_accepts_srt(dialog, tmp_path):
+    path = tmp_path / "call.srt"
+    path.write_text("1\n00:00:01,000 --> 00:00:02,000\nAlice: Hi.\n", encoding="utf-8")
+    mime = QMimeData()
+    mime.setUrls([QUrl.fromLocalFile(str(path))])
+    event = QDropEvent(
+        QPointF(), Qt.DropAction.CopyAction, mime,
+        Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+    )
+
+    dialog.dropEvent(event)
+
+    assert dialog.paths() == [str(path)]
+    assert dialog.left_out_label.isHidden()
+
+
+def test_file_picker_offers_and_accepts_srt(dialog, tmp_path, monkeypatch):
+    path = tmp_path / "call.srt"
+    path.write_text("1\n00:00:01,000 --> 00:00:02,000\nAlice: Hi.\n", encoding="utf-8")
+
+    def select_srt(_parent, _caption, _directory, name_filter):
+        assert "*.srt" in name_filter
+        return [str(path)], name_filter
+
+    monkeypatch.setattr(QFileDialog, "getOpenFileNames", select_srt)
+
+    dialog.add_files()
+
+    assert dialog.paths() == [str(path)]
+    assert dialog.left_out_label.isHidden()
     
     
 def test_previous_warning_disappears_when_next_selection_is_valid(

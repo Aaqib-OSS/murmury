@@ -4,7 +4,8 @@ PDF pages keep their page number, so an answer can point to it. Spreadsheets kee
 values (the numbers Excel last computed), sheet by sheet; hidden sheets are skipped. Excel (.xlsx,
 .xlsm), CSV and LibreOffice (.ods) sheets share one shape: `[sheet Name]`, one line per row, each
 cell as `B4=1,200`. Word and OpenDocument text (.odt) blocks and PowerPoint slides retain their
-document order, and presentation notes stay with their slide.
+document order, and presentation notes stay with their slide. Call transcripts (.vtt, .srt) keep
+their timestamps and speakers.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ from __future__ import annotations
 import csv
 import html
 import posixpath
+import re
 from dataclasses import dataclass
 from io import StringIO
 from pathlib import Path
@@ -22,7 +24,7 @@ from zipfile import ZipFile
 @dataclass(frozen=True)
 class Source:
     name: str
-    kind: str  # "pdf", "xlsx", "ods", "csv", "docx", "pptx", "odt", "rtf", "text"
+    kind: str  # "pdf", "xlsx", "ods", "csv", "docx", "pptx", "odt", "rtf", "transcript", "text"
     text: str
     warning: str | None = None
 
@@ -641,6 +643,140 @@ def _csv(path: Path) -> str:
     return "\n".join(rows)
 
 
+def _parse_timestamp(raw: str, *, srt: bool) -> int | None:
+    """Parse a WebVTT or SubRip timestamp into whole seconds, or None if malformed."""
+    sep = r"[,.]" if srt else r"\."
+    match = re.fullmatch(rf"(?:(\d+):)?(\d{{2}}):(\d{{2}}){sep}\d{{3}}", raw.strip())
+    if not match:
+        return None
+    hours = int(match.group(1)) if match.group(1) is not None else 0
+    minutes = int(match.group(2))
+    seconds = int(match.group(3))
+    if minutes >= 60 or seconds >= 60:
+        return None
+    return hours * 3600 + minutes * 60 + seconds
+
+
+def _format_timestamp(seconds: int, *, include_hours: bool) -> str:
+    """Format whole seconds as mm:ss, or hh:mm:ss when include_hours is True."""
+    hours, rem = divmod(seconds, 3600)
+    minutes, secs = divmod(rem, 60)
+    if include_hours or hours:
+        return f"{hours:02d}:{minutes:02d}:{secs:02d}"
+    return f"{minutes:02d}:{secs:02d}"
+
+
+_VOICE_RE = re.compile(r"<v(?:\.[^>\s]+)*\s+([^>]+)>")
+
+
+def _strip_cue_segment(segment: str) -> str:
+    """Strip inline tags/entities and collapse whitespace in a cue segment."""
+    cleaned = re.sub(r"<[^>]+>", "", segment)
+    return " ".join(html.unescape(cleaned).split())
+
+
+def _extract_prefix_speaker(cleaned: str) -> tuple[str | None, str]:
+    """Extract optional 'Speaker: text' prefix from plain cue text."""
+    prefix_match = re.match(r"^([^\W\d_][\w .'-]{0,59}):\s+(.+)$", cleaned)
+    if prefix_match:
+        return prefix_match.group(1).strip(), prefix_match.group(2).strip()
+    return None, cleaned
+
+
+def _clean_cue_text(lines: list[str]) -> list[tuple[str | None, str]]:
+    """Extract (speaker, text) turns from cue text lines, splitting multi-voice cues."""
+    raw = " ".join(line.strip() for line in lines if line.strip())
+    if not raw:
+        return []
+    matches = list(_VOICE_RE.finditer(raw))
+    if not matches:
+        cleaned = _strip_cue_segment(raw)
+        if not cleaned:
+            return []
+        return [_extract_prefix_speaker(cleaned)]
+    turns: list[tuple[str | None, str]] = []
+    if matches[0].start() > 0:
+        leading = _strip_cue_segment(raw[: matches[0].start()])
+        if leading:
+            turns.append(_extract_prefix_speaker(leading))
+    for idx, match in enumerate(matches):
+        end = matches[idx + 1].start() if idx + 1 < len(matches) else len(raw)
+        cleaned = _strip_cue_segment(raw[match.end() : end])
+        if cleaned:
+            turns.append((match.group(1).strip(), cleaned))
+    return turns
+
+
+def _format_turns(cues: list[tuple[int, str | None, str]]) -> str:
+    """Merge consecutive cues from the same speaker and format as [mm:ss] Speaker: text."""
+    merged: list[tuple[int, str | None, str]] = []
+    for start, speaker, text in cues:
+        if not text:
+            continue
+        if merged and speaker is not None and merged[-1][1] == speaker:
+            prev_start, prev_speaker, prev_text = merged[-1]
+            merged[-1] = (prev_start, prev_speaker, f"{prev_text} {text}")
+        else:
+            merged.append((start, speaker, text))
+    if not merged:
+        return ""
+    include_hours = any(ts >= 3600 for ts, _, _ in merged)
+    lines = []
+    for ts, speaker, text in merged:
+        stamp = _format_timestamp(ts, include_hours=include_hours)
+        lines.append(f"[{stamp}] {speaker}: {text}" if speaker else f"[{stamp}] {text}")
+    return "\n".join(lines)
+
+
+def _parse_transcript_blocks(text: str, *, srt: bool) -> str:
+    """Parse WebVTT or SubRip cue blocks into clean, citable turns."""
+    normalized = text.replace("\r\n", "\n").replace("\r", "\n").strip()
+    if not normalized:
+        return ""
+    cues: list[tuple[int, str | None, str]] = []
+    for block in re.split(r"\n[ \t]*\n+", normalized):
+        lines = [line for line in block.split("\n") if line.strip() != ""]
+        if not lines:
+            continue
+        first = lines[0].strip()
+        if not srt and (
+            first.startswith("WEBVTT")
+            or first == "NOTE"
+            or first.startswith(("NOTE ", "NOTE\t"))
+            or first == "STYLE"
+            or first.startswith(("STYLE ", "STYLE\t"))
+            or first == "REGION"
+            or first.startswith(("REGION ", "REGION\t"))
+        ):
+            continue
+        timing_idx = next((i for i, line in enumerate(lines) if "-->" in line), None)
+        if timing_idx is None:
+            continue
+        left, right = lines[timing_idx].split("-->", 1)
+        start_token = left.strip()
+        end_tokens = right.strip().split()
+        if not end_tokens:
+            continue
+        start_secs = _parse_timestamp(start_token, srt=srt)
+        end_secs = _parse_timestamp(end_tokens[0], srt=srt)
+        if start_secs is None or end_secs is None:
+            continue
+        for speaker, cue_text in _clean_cue_text(lines[timing_idx + 1 :]):
+            if cue_text:
+                cues.append((start_secs, speaker, cue_text))
+    return _format_turns(cues)
+
+
+def _vtt(path: Path) -> str:
+    """Load a WebVTT (.vtt) transcript into clean, citable turns."""
+    return _parse_transcript_blocks(_text(path), srt=False)
+
+
+def _srt(path: Path) -> str:
+    """Load a SubRip (.srt) transcript into clean, citable turns."""
+    return _parse_transcript_blocks(_text(path), srt=True)
+
+
 def load(paths: list[Path]) -> list[Source]:
     sources = []
     for path in paths:
@@ -661,6 +797,8 @@ def load(paths: list[Path]) -> list[Source]:
             kind = "ods"
         elif suffix == ".rtf":
             kind = "rtf"
+        elif suffix in (".vtt", ".srt"):
+            kind = "transcript"
         else:
             kind = "text"
         try:
@@ -686,6 +824,9 @@ def load(paths: list[Path]) -> list[Source]:
                 warning = None
             elif kind == "rtf":
                 text = _rtf(path)
+                warning = None
+            elif kind == "transcript":
+                text = _vtt(path) if suffix == ".vtt" else _srt(path)
                 warning = None
             else:
                 text = _text(path)
