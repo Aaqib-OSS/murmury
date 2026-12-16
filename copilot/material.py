@@ -1,9 +1,10 @@
 """The material the copilot answers from: the files chosen before the call, turned into text.
 
 PDF pages keep their page number, so an answer can point to it. Spreadsheets keep their cached
-values (the numbers Excel last computed), sheet by sheet; hidden sheets are skipped. Word and
-OpenDocument (.odt) blocks and PowerPoint slides retain their document order, and presentation
-notes stay with their slide.
+values (the numbers Excel last computed), sheet by sheet; hidden sheets are skipped. Excel (.xlsx,
+.xlsm), CSV and LibreOffice (.ods) sheets share one shape: `[sheet Name]`, one line per row, each
+cell as `B4=1,200`. Word and OpenDocument text (.odt) blocks and PowerPoint slides retain their
+document order, and presentation notes stay with their slide.
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ from zipfile import ZipFile
 @dataclass(frozen=True)
 class Source:
     name: str
-    kind: str  # "pdf", "xlsx", "csv", "docx", "pptx", "odt", "rtf", "text"
+    kind: str  # "pdf", "xlsx", "ods", "csv", "docx", "pptx", "odt", "rtf", "text"
     text: str
     warning: str | None = None
 
@@ -109,8 +110,8 @@ def _odt_inline(element: ET.Element) -> str:
             parts.append("\t")
         elif child.tag == _ODT_TEXT + "line-break":
             parts.append("\n")
-        elif child.tag == _ODT_TEXT + "note":
-            pass  # footnote bodies are not part of the sentence
+        elif child.tag in (_ODT_TEXT + "note", _ODT_OFFICE + "annotation"):
+            pass  # footnotes and comments are not part of the sentence/text
         else:
             parts.append(_odt_inline(child))
         parts.append(child.tail or "")
@@ -174,6 +175,103 @@ def _odt(path: Path) -> str:
         root = ET.fromstring(archive.read("content.xml"))
     body = root.find(f"{_ODT_OFFICE}body/{_ODT_OFFICE}text")
     return "\n\n".join(_odt_blocks(body)) if body is not None else ""
+
+
+_ODT_STYLE = "{urn:oasis:names:tc:opendocument:xmlns:style:1.0}"
+# Calc fills a sheet to the end with one repeated empty cell or row. Expanding that as written
+# would give a million cells or lines, so a repeat copies at most this many times.
+_ODS_MAX_REPEAT = 1_000
+
+
+def _ods_repeat(value: str | None) -> int:
+    """A table:number-rows-repeated or table:number-columns-repeated count; 1 when absent or bad.
+
+    The full count is kept so row/column coordinates stay right; callers cap only how many
+    copies they materialize.
+    """
+    try:
+        repeat = int(value or "1")
+    except ValueError:
+        return 1
+    return repeat if repeat > 0 else 1
+
+
+def _ods_cell_paragraphs(element: ET.Element):
+    """Paragraphs of a cell, skipping office:annotation comment subtrees."""
+    for child in element:
+        if child.tag == _ODT_OFFICE + "annotation":
+            continue
+        if child.tag in (_ODT_TEXT + "p", _ODT_TEXT + "h"):
+            yield child
+        else:
+            yield from _ods_cell_paragraphs(child)
+
+
+def _ods_cell_text(cell: ET.Element) -> str:
+    """The text of one spreadsheet cell: its paragraphs, joined on one line."""
+    paragraphs = [
+        text
+        for paragraph in _ods_cell_paragraphs(cell)
+        if (text := _odt_inline(paragraph).strip())
+    ]
+    return " ".join(paragraphs)
+
+
+def _ods_hidden_styles(root: ET.Element) -> set[str]:
+    """The style names whose table properties hide the sheet that uses them."""
+    hidden = set()
+    for style in root.iter(_ODT_STYLE + "style"):
+        properties = style.find(_ODT_STYLE + "table-properties")
+        if properties is not None and properties.get(_ODT_TABLE + "display") == "false":
+            hidden.add(style.get(_ODT_STYLE + "name", ""))
+    return hidden
+
+
+def _ods_cells(row: ET.Element) -> list[tuple[int, str]]:
+    """(column number, text) for the populated cells of one row, repeated cells counted."""
+    cells = []
+    column = 1
+    for cell in row:
+        if cell.tag not in (_ODT_TABLE + "table-cell", _ODT_TABLE + "covered-table-cell"):
+            continue
+        span = _ods_repeat(cell.get(_ODT_TABLE + "number-columns-repeated"))
+        # A covered cell is hidden under a merged one: it holds no value of its own.
+        value = _ods_cell_text(cell) if cell.tag == _ODT_TABLE + "table-cell" else ""
+        if value:
+            cells.extend((column + offset, value) for offset in range(min(span, _ODS_MAX_REPEAT)))
+        column += span
+    return cells
+
+
+def _ods(path: Path) -> str:
+    """OpenDocument spreadsheet (LibreOffice .ods), shaped like the Excel output."""
+    with ZipFile(path) as archive:
+        root = ET.fromstring(archive.read("content.xml"))
+    spreadsheet = root.find(f"{_ODT_OFFICE}body/{_ODT_OFFICE}spreadsheet")
+    if spreadsheet is None:
+        return ""
+    hidden_styles = _ods_hidden_styles(root)
+    sheets = []
+    for table in spreadsheet.iter(_ODT_TABLE + "table"):
+        if table.get(_ODT_TABLE + "display") == "false":
+            continue
+        if table.get(_ODT_TABLE + "style-name", "") in hidden_styles:
+            continue
+        rows = []
+        row_number = 0
+        for row in table.iter(_ODT_TABLE + "table-row"):
+            span = _ods_repeat(row.get(_ODT_TABLE + "number-rows-repeated"))
+            cells = _ods_cells(row)
+            # Empty repeated rows are how LibreOffice fills the sheet to the bottom:
+            # advance the row number once instead of walking every one of them.
+            if cells:
+                for offset in range(min(span, _ODS_MAX_REPEAT)):
+                    number = row_number + offset + 1
+                    rows.append(" | ".join(f"{_column_letter(column)}{number}={value}" for column, value in cells))
+            row_number += span
+        if rows:
+            sheets.append(f"[sheet {table.get(_ODT_TABLE + 'name', '')}]\n" + "\n".join(rows))
+    return "\n\n".join(sheets)
 
 
 def _rtf(path: Path) -> str:
@@ -515,16 +613,17 @@ def _delimiter(text: str) -> str:
     return best
 
 
+def _column_letter(number: int) -> str:
+    """1 -> A, 26 -> Z, 27 -> AA: the letter a spreadsheet shows above a column."""
+    letters = ""
+    while number:
+        number, remainder = divmod(number - 1, 26)
+        letters = chr(ord("A") + remainder) + letters
+    return letters
+
+
 def _csv(path: Path) -> str:
     """Read CSV rows as spreadsheet-style cell references."""
-
-    def column_letter(number: int) -> str:
-        letters = ""
-        while number:
-            number, remainder = divmod(number - 1, 26)
-            letters = chr(ord("A") + remainder) + letters
-        return letters
-
     text = _text(path)
     delimiter = "\t" if path.suffix.lower() == ".tsv" else _delimiter(text)
     reader = csv.reader(StringIO(text, newline=""), delimiter=delimiter)
@@ -532,7 +631,7 @@ def _csv(path: Path) -> str:
     rows = []
     for row_number, row in enumerate(reader, start=1):
         cells = [
-            f"{column_letter(column_number)}{row_number}={value}"
+            f"{_column_letter(column_number)}{row_number}={value}"
             for column_number, value in enumerate(row, start=1)
             if value != ""
         ]
@@ -558,6 +657,8 @@ def load(paths: list[Path]) -> list[Source]:
             kind = "pptx"
         elif suffix == ".odt":
             kind = "odt"
+        elif suffix == ".ods":
+            kind = "ods"
         elif suffix == ".rtf":
             kind = "rtf"
         else:
@@ -579,6 +680,9 @@ def load(paths: list[Path]) -> list[Source]:
                 warning = None
             elif kind == "odt":
                 text = _odt(path)
+                warning = None
+            elif kind == "ods":
+                text = _ods(path)
                 warning = None
             elif kind == "rtf":
                 text = _rtf(path)
