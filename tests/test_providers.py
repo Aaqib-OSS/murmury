@@ -165,3 +165,71 @@ def test_every_provider_id_resolves_to_itself_and_is_unique():
     assert len(ids) == len(set(ids))
     for service in providers.PROVIDERS:
         assert providers.provider(service.id) is service
+
+
+def test_suggest_empty_model_list_gives_none(monkeypatch):
+    monkeypatch.setattr(providers, "recommended", lambda: {"openai": ["gpt-5-mini"]})
+    assert providers.suggest("openai", []) is None
+
+
+def test_suggest_recommended_id_wins_even_if_newer_exists(monkeypatch):
+    monkeypatch.setattr(providers, "recommended", lambda: {"openai": ["gpt-4.1-mini"]})
+    models = ["gpt-5-mini", "gpt-4.1-mini", "gpt-4o-mini"]
+    assert providers.suggest("openai", models) == "gpt-4.1-mini"
+
+
+def test_suggest_recommended_pattern_picks_newest_matching_model(monkeypatch):
+    monkeypatch.setattr(
+        providers,
+        "recommended",
+        lambda: {"anthropic": [r"claude-sonnet-\d"]},
+    )
+    models = [
+        "claude-sonnet-4-5-20250929",
+        "claude-haiku-4-5-20251001",
+        "claude-sonnet-4-6",
+    ]
+    assert providers.suggest("anthropic", models) == "claude-sonnet-4-6"
+
+
+def test_suggest_falls_back_to_newest_preferred_then_first(monkeypatch):
+    monkeypatch.setattr(providers, "recommended", lambda: {})
+    models = ["gpt-4o", "gpt-4o-mini", "gpt-5-mini"]
+    # openai prefers gpt-*-mini first; newest matching mini is gpt-5-mini
+    assert providers.suggest("openai", models) == "gpt-5-mini"
+
+    # no prefer match at all -> first model in the list
+    assert providers.suggest("openai", ["some-custom-model", "another-model"]) == "some-custom-model"
+
+
+def test_version_ignores_date_so_newer_model_wins():
+    older = "claude-sonnet-4-5-20250929"
+    newer = "claude-sonnet-4-6"
+    assert providers._version(older) == (4, 5)
+    assert providers._version(newer) == (4, 6)
+    assert providers._version(newer) > providers._version(older)
+
+
+def test_recommended_returns_empty_when_fetch_fails_and_caches_for_a_day(monkeypatch):
+    monkeypatch.setattr(providers, "_recommended", (0.0, {}))
+    monkeypatch.setattr("copilot.managed.outside_requests_allowed", lambda: True)
+
+    calls = {"count": 0}
+
+    def failing_urlopen(*args, **kwargs):
+        calls["count"] += 1
+        raise OSError("no network")
+
+    monkeypatch.setattr(providers.urllib.request, "urlopen", failing_urlopen)
+
+    assert providers.recommended() == {}
+    assert calls["count"] == 1
+
+    # cached for a day: no second fetch
+    assert providers.recommended() == {}
+    assert calls["count"] == 1
+
+    # after the cache expires, it fetches again
+    monkeypatch.setattr(providers, "_recommended", (0.0, {}))
+    assert providers.recommended() == {}
+    assert calls["count"] == 2
