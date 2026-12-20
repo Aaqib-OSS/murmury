@@ -29,7 +29,7 @@ These pages cover everything from the first install to a rollout across a compan
 
 - **The call window** shows one card per question, with the answer and its sources. It stays on top, and the
   people on the call never see it, even when you share your screen.
-- **Your documents** (PDF, Word, Excel, PowerPoint, OpenDocument, CSV, RTF, text) are read on your computer
+- **Your documents** (PDF, Word, Excel, PowerPoint, OpenDocument, CSV, RTF, web pages, text) are read on your computer
   before the call. Every answer names the page, sheet or cell it comes from.
 - **Sources** are your company's tools, reached through the
   [Model Context Protocol](https://modelcontextprotocol.io) (MCP). Murmury only reads from them.

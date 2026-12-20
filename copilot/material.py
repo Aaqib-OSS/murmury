@@ -5,7 +5,9 @@ values (the numbers Excel last computed), sheet by sheet; hidden sheets are skip
 .xlsm), CSV and LibreOffice (.ods) sheets share one shape: `[sheet Name]`, one line per row, each
 cell as `B4=1,200`. Word and OpenDocument text (.odt) blocks and PowerPoint slides retain their
 document order, and presentation notes stay with their slide. Call transcripts (.vtt, .srt) keep
-their timestamps and speakers.
+their timestamps and speakers. Saved web pages (.html, .htm) become plain text: the page title
+first, then headings, paragraphs, list items and table rows on their own lines, without scripts,
+styles, inline SVG or the site's navigation, header and footer.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ import html
 import posixpath
 import re
 from dataclasses import dataclass
+from html.parser import HTMLParser
 from io import StringIO
 from pathlib import Path
 from xml.etree import ElementTree as ET
@@ -24,7 +27,7 @@ from zipfile import ZipFile
 @dataclass(frozen=True)
 class Source:
     name: str
-    kind: str  # "pdf", "xlsx", "ods", "csv", "docx", "pptx", "odt", "rtf", "transcript", "text"
+    kind: str  # "pdf", "xlsx", "ods", "csv", "docx", "pptx", "odt", "rtf", "transcript", "html", "text"
     text: str
     warning: str | None = None
 
@@ -597,6 +600,181 @@ def _text(path: Path) -> str:
     return path.read_text(encoding="latin-1")
 
 
+# Parts of a saved page that are not its content: code, styling, icons and the site's menus. Inline
+# SVG is skipped whole, so an icon's <title> (its tooltip) never reaches the text or the page title.
+_HTML_SKIPPED = {"script", "style", "noscript", "template", "svg", "nav"}
+# The site's banner and footer. Inside an article, main or section they hold that part's own title
+# or byline instead, so there they are read like any other block.
+_HTML_CHROME = {"header", "footer"}
+_HTML_SECTIONS = {"article", "main", "section"}
+# Tags that start a new line: headings, paragraphs, list items, table rows and other blocks.
+_HTML_BLOCKS = {
+    "address", "article", "aside", "blockquote", "dd", "details", "div", "dl", "dt", "figcaption",
+    "figure", "form", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "li", "main", "ol", "p", "pre",
+    "section", "summary", "table", "ul",
+}
+_HTML_CELLS = {"td", "th"}
+
+
+class _HTMLText(HTMLParser):
+    """Collects the readable text of a page, one line per block. Entities are decoded by the parser
+    (convert_charrefs), and a broken page (unclosed or stray tags) still gives the text it has.
+
+    Table cells are joined with " | ". `colspan` and `rowspan` are not handled: a spanning cell
+    counts as one cell, so the cells after it sit one column to the left."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.title = ""
+        self.lines: list[str] = []
+        self._words: list[str] = []
+        self._cells: list[str] | None = None  # the cells of the open table row
+        self._in_cell = False  # inside a <td> or <th>: its blocks share one cell
+        self._skipped: list[str] = []  # open tags whose text is dropped
+        self._in_title = False
+        self._title_done = False  # only the document's first <title> names the page
+        self._in_head = False
+        self._sections = 0  # open article, main and section elements
+        self._pre = 0
+
+    def _flush(self) -> None:
+        text = "".join(self._words)
+        self._words = []
+        text = text.strip("\n") if self._pre else " ".join(text.split())
+        if not text.strip():
+            return
+        if self._cells is not None:
+            self._cells.append(text)
+        else:
+            self.lines.append(text)
+
+    def _break(self) -> None:
+        """End the line at a block edge. Inside a table cell, a block (a <p>, <div> or <br>) only
+        adds a space, so a cell with two blocks stays one cell and the columns keep their place."""
+        if self._in_cell and not self._pre:
+            self._words.append(" ")
+        else:
+            self._flush()
+
+    def _end_cell(self) -> None:
+        """Close the open <td> or <th>. An empty cell still takes its place in the row, so the
+        cells after it stay under their own headers."""
+        if not self._in_cell:
+            self._flush()
+            return
+        self._in_cell = False
+        count = len(self._cells) if self._cells is not None else 0
+        self._flush()
+        if self._cells is not None and len(self._cells) == count:
+            self._cells.append("")
+
+    def _end_row(self) -> None:
+        self._end_cell()
+        cells, self._cells = self._cells, None
+        while cells and not cells[-1]:  # empty cells at the end move no column
+            cells.pop()
+        if cells:  # a row of only empty cells is skipped
+            self.lines.append(" | ".join(cells))
+
+    def handle_starttag(self, tag: str, attrs: list) -> None:
+        if tag in _HTML_BLOCKS or tag in _HTML_CELLS or tag == "tr":
+            self._in_head = False  # a page whose <head> is never closed still has a body
+        if tag in _HTML_SKIPPED or (tag in _HTML_CHROME and not self._sections):
+            if tag == "nav" or tag in _HTML_CHROME:  # blocks end the line; an icon or script inside a sentence does not
+                self._break()
+            self._skipped.append(tag)
+        elif self._skipped:
+            return
+        elif tag == "title":
+            if self._title_done:  # a later <title> is not part of the text either
+                self._skipped.append(tag)
+            else:
+                self._in_title = True
+        elif tag == "head":
+            self._in_head = True
+        elif tag == "body":
+            self._in_head = False
+        elif tag == "br":
+            self._words.append("\n" if self._pre else " ")
+            if not self._pre:
+                self._break()
+        elif tag == "tr":
+            if self._cells is not None:  # the previous row was never closed
+                self._end_row()
+            else:
+                self._flush()
+            self._cells = []
+        elif tag in _HTML_CELLS:
+            self._end_cell()  # also ends a cell that was never closed
+            if self._cells is None:  # a cell outside a row still starts its own row
+                self._cells = []
+            self._in_cell = True
+        elif tag in _HTML_BLOCKS or tag in _HTML_CHROME or tag in _HTML_SECTIONS:
+            self._break()
+            if tag == "pre":
+                self._pre += 1
+            elif tag in _HTML_SECTIONS:
+                self._sections += 1
+
+    def handle_startendtag(self, tag: str, attrs: list) -> None:
+        # <br/> and <hr/>: the same break as the plain tag, and no end tag follows.
+        if tag in ("br", "hr"):
+            self.handle_starttag(tag, attrs)
+
+    def handle_endtag(self, tag: str) -> None:
+        if self._skipped:
+            if tag in self._skipped:  # a stray end tag is ignored
+                while self._skipped.pop() != tag:
+                    pass
+            return
+        if tag == "title":
+            if self._in_title:
+                self._in_title = False
+                self._title_done = True
+        elif tag == "head":
+            self._in_head = False
+        elif tag == "tr" or (tag == "table" and self._cells is not None):
+            self._end_row()
+        elif tag in _HTML_CELLS:
+            self._end_cell()
+        elif tag in _HTML_BLOCKS or tag in _HTML_CHROME or tag in _HTML_SECTIONS:
+            self._break()
+            if tag == "pre" and self._pre:
+                self._pre -= 1
+            elif tag in _HTML_SECTIONS and self._sections:
+                self._sections -= 1
+
+    def handle_data(self, data: str) -> None:
+        if self._in_title:
+            self.title += data
+        elif not self._skipped and not self._in_head:
+            self._words.append(data)
+
+    def text(self) -> str:
+        self.close()
+        if self._in_title and "<" in self.title:
+            # A <title> that is never closed swallows the rest of the page as its text: read that
+            # text again as the page itself, without a title.
+            rest = _HTMLText()
+            rest.feed(self.title)
+            return rest.text()
+        if self._cells is not None:
+            self._end_row()
+        self._flush()
+        title = " ".join(self.title.split())
+        lines = self.lines
+        if title and (not lines or lines[0] != title):
+            lines = [title, *lines]
+        return "\n".join(lines)
+
+
+def _html(path: Path) -> str:
+    """A saved web page as plain text, read with the same encodings as a text file."""
+    parser = _HTMLText()
+    parser.feed(_text(path))
+    return parser.text()
+
+
 def _delimiter(text: str) -> str:
     """Pick comma, semicolon or tab from the first line, ignoring quoted text."""
     
@@ -799,6 +977,8 @@ def load(paths: list[Path]) -> list[Source]:
             kind = "rtf"
         elif suffix in (".vtt", ".srt"):
             kind = "transcript"
+        elif suffix in (".html", ".htm"):
+            kind = "html"
         else:
             kind = "text"
         try:
@@ -827,6 +1007,9 @@ def load(paths: list[Path]) -> list[Source]:
                 warning = None
             elif kind == "transcript":
                 text = _vtt(path) if suffix == ".vtt" else _srt(path)
+                warning = None
+            elif kind == "html":
+                text = _html(path)
                 warning = None
             else:
                 text = _text(path)

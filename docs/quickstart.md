@@ -15,7 +15,7 @@ Open Murmury. The home screen lists your saved calls; press **+** for a new one.
 ## 2. Add your documents
 
 Drop the files the answers should come from: a deck, a price list, a contract, a product spec. Murmury reads
-PDF, Word, Excel, PowerPoint, OpenDocument text, CSV, RTF, Markdown and text files. See
+PDF, Word, Excel, PowerPoint, OpenDocument text, CSV, RTF, saved web pages, Markdown and text files. See
 [Documents and call material](documents.md).
 
 ## 3. Say what the call is

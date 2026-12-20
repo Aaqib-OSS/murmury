@@ -21,6 +21,7 @@ use nothing else.
 | PowerPoint | `.pptx` | Each slide's text in order, with its speaker notes |
 | OpenDocument text | `.odt` | Paragraphs, headings and tables in document order |
 | Rich text | `.rtf` | The text |
+| Web page | `.html`, `.htm` | The page title, then headings, paragraphs, lists and table rows in order; scripts, styles, icons (inline SVG), menus and the site's header and footer are left out |
 | Markdown and text | `.md`, `.txt` | The text, with headings for citations |
 
 A file Murmury cannot read is named on the setup screen with the reason. A file with no readable text, such as

@@ -43,7 +43,7 @@
 <td width="33%" align="center" valign="top">
 <img src="docs/assets/elf-paper.png" height="140" alt="">
 <h3>Answers from your documents</h3>
-PDF, Excel, LibreOffice Calc (.ods), Word, PowerPoint, LibreOffice Writer (.odt), transcripts (.vtt, .srt) and notes. Every line names its source: page, sheet, cell, time. If your documents don't say, the window says so instead of guessing.
+PDF, Excel, LibreOffice Calc (.ods), Word, PowerPoint, LibreOffice Writer (.odt), transcripts (.vtt, .srt), saved web pages (.html) and notes. Every line names its source: page, sheet, cell, time. If your documents don't say, the window says so instead of guessing.
 </td>
 <td width="33%" align="center" valign="top">
 <img src="docs/assets/elf-sly.png" height="140" alt="">
@@ -367,7 +367,7 @@ uv run python -m copilot.listen system
 |---|---|
 | `audiotap/main.swift` | Captures system audio (`audiotap system`) or the microphone (`audiotap mic`) and streams raw float32, 16 kHz mono to stdout |
 | `copilot/listen.py` | Cuts the audio into utterances and transcribes them locally (mlx-whisper, `whisper-large-v3-turbo`) |
-| `copilot/material.py` | Turns chosen PDF, Excel, LibreOffice spreadsheets (.ods), Word, PowerPoint, OpenDocument text (.odt), transcript (.vtt, .srt) and text files into one cached block; pages, sheets, tables, slides and turns keep their source structure |
+| `copilot/material.py` | Turns chosen PDF, Excel, LibreOffice spreadsheets (.ods), Word, PowerPoint, OpenDocument text (.odt), transcript (.vtt, .srt), web page (.html) and text files into one cached block; pages, sheets, tables, slides and turns keep their source structure |
 | `copilot/answer.py` | Question check and answers through the Claude API, with the material in the prompt cache; answers prepared before the call |
 | `copilot/pipeline.py` | Runs the question check and the live answer in parallel and decides what the window shows |
 | `copilot/setup.py` | The setup screen: documents, kind of call, names to transcribe, model |
