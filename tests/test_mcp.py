@@ -190,7 +190,8 @@ def test_configured_server_becomes_call_material(tmp_path):
     }
     assert all(s.kind == "mcp" for s in sources)
     warnings = [s.warning for s in sources if s.warning]
-    assert warnings == ["delete_all is not marked read-only by the server, so Murmury does not call it"]
+    assert len(warnings) == 1
+    assert warnings[0].startswith("delete_all is not marked read-only by the server, so Murmury does not call it")
     assert not (tmp_path / "write-tool-called").exists()
 
 
@@ -207,7 +208,7 @@ def test_secrets_come_from_the_environment_and_the_keychain(tmp_path, monkeypatc
 
     sources = connectors.load_all()
 
-    assert [s.text for s in sources] == ["Discount ceiling: 15 percent."]
+    assert [s.text for s in sources if s.text] == ["Discount ceiling: 15 percent."]
 
 
 def test_a_missing_secret_is_a_warning_not_a_crash(tmp_path):

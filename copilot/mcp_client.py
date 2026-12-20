@@ -229,10 +229,18 @@ class Client:
             return []
         return self._pages("resources/list", "resources", limit)
 
+    def read_resource_parts(self, uri: str) -> list[dict]:
+        """Return all content parts (text and binary) of a resource."""
+        contents = self.call("resources/read", {"uri": uri}).get("contents", [])
+        return [c for c in contents if isinstance(c, dict)]
+
     def read_resource(self, uri: str) -> str:
         """The text of a resource; binary parts are left out."""
-        contents = self.call("resources/read", {"uri": uri}).get("contents", [])
-        return "\n".join(c["text"] for c in contents if isinstance(c, dict) and isinstance(c.get("text"), str))
+        return "\n".join(
+            c["text"]
+            for c in self.read_resource_parts(uri)
+            if isinstance(c.get("text"), str)
+        )
 
     def list_tools(self, limit: int = 500) -> list[dict]:
         if "tools" not in self.capabilities:

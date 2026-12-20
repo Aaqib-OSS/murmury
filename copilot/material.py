@@ -840,6 +840,49 @@ def load(paths: list[Path]) -> list[Source]:
     return sources
 
 
+MIME_TO_SUFFIX: dict[str, str] = {
+    "application/pdf": ".pdf",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
+    "application/vnd.ms-excel.sheet.macroenabled.12": ".xlsm",
+    "application/vnd.openxmlformats-officedocument.presentationml.presentation": ".pptx",
+    "application/vnd.oasis.opendocument.text": ".odt",
+    "application/vnd.oasis.opendocument.spreadsheet": ".ods",
+    "application/rtf": ".rtf",
+    "text/rtf": ".rtf",
+    "text/csv": ".csv",
+    "application/csv": ".csv",
+    "text/tab-separated-values": ".tsv",
+}
+
+
+def suffix_for_mime(mime_type: str | None) -> str | None:
+    """Map a MIME type (ignoring parameters like charset) to a supported file suffix."""
+    if not mime_type:
+        return None
+    base = mime_type.split(";", 1)[0].strip().lower()
+    return MIME_TO_SUFFIX.get(base)
+
+
+def load_bytes(data: bytes, mime_type: str, name: str = "resource") -> tuple[str, str | None]:
+    """Decode raw bytes of a known MIME type using the same loaders as local files.
+
+    Writes to a temporary directory that is always removed on exit.
+    """
+    import tempfile
+
+    suffix = suffix_for_mime(mime_type)
+    if suffix is None:
+        return "", f"unsupported binary type {mime_type or 'unknown'}"
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp) / f"resource{suffix}"
+        path.write_bytes(data)
+        loaded = load([path])
+    if not loaded:
+        return "", f"could not read {mime_type}"
+    return loaded[0].text, loaded[0].warning
+
+
 def as_prompt(sources: list[Source]) -> str:
     """One stable block of text: same files in, same bytes out, so the prompt cache holds.
     The name is escaped, so a file called 'Offer "final".pdf' or 'R&D <draft>.md' still gives a valid tag."""

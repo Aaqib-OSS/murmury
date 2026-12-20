@@ -102,10 +102,15 @@ class McpServer:
         raise ValueError("needs a command or a url")
 
     def fetch(self, config: Mapping[str, str]) -> list[Source]:
+        import base64
+        import binascii
+        import logging
+        from ..material import load_bytes, suffix_for_mime
         from ..mcp_client import Client, McpError, NeedsSignIn
 
         sources: list[Source] = []
         problems: list[str] = []
+        unsupported_types: list[str] = []
         used = 0
 
         def add(title: str, text: str) -> None:
@@ -142,8 +147,31 @@ class McpServer:
                         break
                     seen.add(uri)
                     try:
-                        title = item.get("name") or item.get("title") or uri.rstrip("/").rsplit("/", 1)[-1] or uri
-                        add(str(title), client.read_resource(uri))
+                        title = str(item.get("name") or item.get("title") or uri.rstrip("/").rsplit("/", 1)[-1] or uri)
+                        parts = client.read_resource_parts(uri)
+                        collected: list[str] = [
+                            p["text"] for p in parts if isinstance(p.get("text"), str) and p["text"].strip()
+                        ]
+                        for part in parts:
+                            blob = part.get("blob")
+                            if not isinstance(blob, str):
+                                continue
+                            mime_type = str(part.get("mimeType") or "")
+                            if suffix_for_mime(mime_type) is None:
+                                unsupported_types.append(mime_type or "unknown")
+                                continue
+                            try:
+                                raw = base64.b64decode(blob, validate=True)
+                            except (binascii.Error, ValueError):
+                                problems.append(f"{title}: invalid base64 data")
+                                continue
+                            text, warning = load_bytes(raw, mime_type, title)
+                            if warning:
+                                problems.append(f"{title}: {warning}")
+                            if text.strip():
+                                collected.append(text)
+                        if collected:
+                            add(title, "\n\n".join(collected))
                     except McpError as error:
                         problems.append(f"{uri}: {error}")
                 tools = None
@@ -160,6 +188,10 @@ class McpServer:
             return sources + [Source(self.name, "mcp", "", warning="sign in first, on the Sources page")]
         except McpError as error:
             return sources + [Source(self.name, "mcp", "", warning=str(error))]
+        if unsupported_types:
+            n = len(unsupported_types)
+            types = ", ".join(dict.fromkeys(unsupported_types))
+            problems.append(f"left out {n} {'part' if n == 1 else 'parts'} of unsupported type {types}")
         if problems:
             more = f"; and {len(problems) - 2} more" if len(problems) > 2 else ""
             sources.append(Source(self.name, "mcp", "", warning="; ".join(problems[:2]) + more))
