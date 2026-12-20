@@ -67,6 +67,11 @@ HIDDEN = {"file:///secret.md": "Discount ceiling: 15 percent."}
 TOOLS = [
     {"name": "lookup", "inputSchema": {"type": "object", "properties": {"query": {"type": "string"}}},
      "annotations": {"readOnlyHint": True}},
+    {"name": "search_mixed", "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": True}},
+    {"name": "search_refused_link", "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": True}},
+    {"name": "search_structured", "inputSchema": {"type": "object", "properties": {"mode": {"type": "string"}}},
+     "annotations": {"readOnlyHint": True}},
+    {"name": "search_error", "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": True}},
     {"name": "delete_all", "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": False}},
     {"name": "unmarked", "inputSchema": {"type": "object"}},
 ]
@@ -103,12 +108,42 @@ def handle(message: dict) -> dict | None:
     if method == "tools/list":
         return ok({"tools": TOOLS})
     if method == "tools/call":
-        if params.get("name") != "lookup":
-            if marker := os.environ.get("FAKE_MCP_MARKER"):
-                open(marker, "w").write("called")
-            return ok({"content": [{"type": "text", "text": "done"}]})
-        query = (params.get("arguments") or {}).get("query", "")
-        return ok({"content": [{"type": "text", "text": f"Found for {query}: renewal on 1 March."}]})
+        name = params.get("name")
+        args = params.get("arguments") or {}
+        if name == "lookup":
+            query = args.get("query", "")
+            return ok({"content": [{"type": "text", "text": f"Found for {query}: renewal on 1 March."}]})
+        if name == "search_mixed":
+            return ok({"content": [
+                {"type": "text", "text": "Search summary for Acme."},
+                {"type": "resource", "resource": {
+                    "uri": "note://embedded", "mimeType": "text/plain", "text": "Embedded contract: 24 months."}},
+                {"type": "resource_link", "uri": "file:///secret.md", "name": "Secret discount"},
+            ]})
+        if name == "search_refused_link":
+            return ok({"content": [
+                {"type": "text", "text": "Linked note:"},
+                {"type": "resource_link", "uri": "note://forbidden", "name": "Forbidden note"},
+            ]})
+        if name == "search_structured":
+            mode = args.get("mode")
+            if mode == "deep":
+                data: dict = {"leaf": "bottom"}
+                for i in range(40):
+                    data = {f"level_{i}": data}
+                return ok({"content": [], "structuredContent": data})
+            if mode == "large":
+                return ok({"content": [], "structuredContent": {f"k_{i}": "x" * 200 for i in range(2000)}})
+            return ok({"content": [], "structuredContent": {
+                "account": "Acme",
+                "owner": {"name": "Ada", "region": "EMEA"},
+                "tags": ["enterprise", "renewal"],
+            }})
+        if name == "search_error":
+            return ok({"isError": True, "content": [{"type": "text", "text": "backend unavailable"}]})
+        if marker := os.environ.get("FAKE_MCP_MARKER"):
+            open(marker, "w").write("called")
+        return ok({"content": [{"type": "text", "text": "done"}]})
     return {"jsonrpc": "2.0", "id": message["id"], "error": {"code": -32601, "message": "Method not found"}}
 
 

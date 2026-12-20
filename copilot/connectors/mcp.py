@@ -138,13 +138,18 @@ class McpServer:
                 wanted = [str(u) for u in self.spec.get("resources") or []]
                 listed = [] if self.spec.get("list_resources") is False else client.list_resources()
                 seen: set[str] = set()
-                for item in [{"uri": u} for u in wanted] + listed:
+                limit_noted = False
+
+                def read_item(item: dict) -> bool:
+                    nonlocal limit_noted
                     uri = str(item.get("uri") or "")
                     if not uri or uri in seen:
-                        continue
+                        return True
                     if len(seen) >= MAX_RESOURCES:
-                        problems.append(f"only the first {MAX_RESOURCES} resources were read")
-                        break
+                        if not limit_noted:
+                            problems.append(f"only the first {MAX_RESOURCES} resources were read")
+                            limit_noted = True
+                        return False
                     seen.add(uri)
                     try:
                         title = str(item.get("name") or item.get("title") or uri.rstrip("/").rsplit("/", 1)[-1] or uri)
@@ -174,14 +179,23 @@ class McpServer:
                             add(title, "\n\n".join(collected))
                     except McpError as error:
                         problems.append(f"{uri}: {error}")
+                    return True
+
+                for item in [{"uri": u} for u in wanted] + listed:
+                    if not read_item(item):
+                        break
                 tools = None
                 for call in self.spec.get("tools") or []:
                     call = {"name": call} if isinstance(call, str) else call
                     name = str(call.get("name", ""))
                     try:
                         tools = client.list_tools() if tools is None else tools
-                        add(str(call.get("title") or name), client.call_read_only_tool(
-                            name, call.get("arguments") or {}, tools))
+                        text, links = client.call_read_only_tool_result(name, call.get("arguments") or {}, tools)
+                        add(str(call.get("title") or name), text)
+                        if "resources" in client.capabilities:
+                            for link in links:
+                                if not read_item(link):
+                                    break
                     except McpError as error:
                         problems.append(str(error))
         except NeedsSignIn:

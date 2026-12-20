@@ -281,3 +281,75 @@ def test_company_mcp_servers_must_be_a_map(tmp_path):
     (tmp_path / "managed.json").write_text(json.dumps({"provider": "ollama", "mcp_servers": ["x"]}))
 
     assert "mcp_servers must look like" in managed.load().error
+
+
+def test_tool_result_keeps_text_embedded_resource_and_link():
+    with Client(stdio()) as client:
+        text = client.call_read_only_tool("search_mixed")
+    assert "Search summary for Acme." in text
+    assert "## note://embedded\nEmbedded contract: 24 months." in text
+    assert "Secret discount" in text and "file:///secret.md" in text
+
+
+def test_tool_result_formats_structured_content_as_readable_text():
+    with Client(stdio()) as client:
+        text = client.call_read_only_tool("search_structured")
+    assert "account: Acme" in text
+    assert "owner:" in text
+    assert "  name: Ada" in text
+    assert "  region: EMEA" in text
+    assert "tags:" in text
+    assert "  - enterprise" in text
+    assert not text.lstrip().startswith("{")
+
+
+def test_tool_result_caps_deep_and_large_structured_content():
+    with Client(stdio()) as client:
+        deep = client.call_read_only_tool("search_structured", {"mode": "deep"})
+        large = client.call_read_only_tool("search_structured", {"mode": "large"})
+    assert "level_39:" in deep
+    assert "leaf:" not in deep
+    assert "truncated" in deep or "..." in deep
+    assert len(large) <= 100_000
+    assert "truncated" in large
+
+
+def test_tool_result_is_error_still_raises():
+    with Client(stdio()) as client:
+        with pytest.raises(McpError, match="backend unavailable"):
+            client.call_read_only_tool("search_error")
+
+
+def test_connector_follows_resource_links_and_warns_on_refused_link(tmp_path):
+    write_config(tmp_path, {"handbook": {
+        "command": sys.executable, "args": [SERVER], "list_resources": False,
+        "tools": [{"name": "search_mixed", "title": "Mixed"},
+                  {"name": "search_refused_link", "title": "Refused"},
+                  {"name": "search_structured", "title": "Structured"}]}})
+    mcp.register_configured()
+
+    sources = connectors.load_all()
+
+    texts = {s.name: s.text for s in sources if s.text}
+    assert "Embedded contract: 24 months." in texts["handbook: Mixed"]
+    assert texts["handbook: Secret discount"] == "Discount ceiling: 15 percent."
+    assert "account: Acme" in texts["handbook: Structured"]
+    warnings = [s.warning for s in sources if s.warning]
+    assert any("note://forbidden" in w for w in warnings)
+
+
+def test_connector_resource_links_respect_max_resources(tmp_path, monkeypatch):
+    monkeypatch.setattr(mcp, "MAX_RESOURCES", 1)
+    write_config(tmp_path, {"handbook": {
+        "command": sys.executable, "args": [SERVER], "list_resources": False,
+        "resources": ["note://pricing"],
+        "tools": [{"name": "search_mixed", "title": "Mixed"}]}})
+    mcp.register_configured()
+
+    sources = connectors.load_all()
+
+    names = [s.name for s in sources if s.text]
+    assert "handbook: pricing" in names
+    assert "handbook: Secret discount" not in names
+    assert any(f"only the first 1 resources" in (s.warning or "") for s in sources)
+

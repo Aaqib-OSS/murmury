@@ -21,6 +21,8 @@ from typing import Any
 
 PROTOCOL_VERSION = "2025-06-18"
 CLIENT_INFO = {"name": "Murmury", "version": "0.2"}
+_MAX_STRUCTURED_DEPTH = 12
+_MAX_STRUCTURED_CHARS = 80_000
 
 
 class McpError(RuntimeError):
@@ -247,9 +249,9 @@ class Client:
             return []
         return self._pages("tools/list", "tools", limit)
 
-    def call_read_only_tool(self, name: str, arguments: dict | None = None,
-                            tools: list[dict] | None = None) -> str:
-        """Call a tool only if the server marks it read-only; its text output."""
+    def call_read_only_tool_result(self, name: str, arguments: dict | None = None,
+                                    tools: list[dict] | None = None) -> tuple[str, list[dict[str, str]]]:
+        """Call a tool only if the server marks it read-only; return (formatted text, resource links)."""
         tools = self.list_tools() if tools is None else tools
         tool = next((t for t in tools if t.get("name") == name), None)
         if tool is None:
@@ -257,8 +259,103 @@ class Client:
         if (tool.get("annotations") or {}).get("readOnlyHint") is not True:
             raise McpError(f"{name} is not marked read-only by the server, so Murmury does not call it")
         result = self.call("tools/call", {"name": name, "arguments": arguments or {}})
-        text = "\n".join(c["text"] for c in result.get("content", [])
-                         if isinstance(c, dict) and c.get("type") == "text" and isinstance(c.get("text"), str))
+        text, links = _format_tool_result(result)
         if result.get("isError"):
             raise McpError(f"{name}: {text[:120] or 'error'}")
+        return text, links
+
+    def call_read_only_tool(self, name: str, arguments: dict | None = None,
+                            tools: list[dict] | None = None) -> str:
+        """Call a tool only if the server marks it read-only; its text output."""
+        text, _ = self.call_read_only_tool_result(name, arguments, tools)
         return text
+
+
+def _format_scalar(value: Any) -> str:
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
+
+
+def _format_structured(value: Any, max_depth: int = _MAX_STRUCTURED_DEPTH,
+                       max_chars: int = _MAX_STRUCTURED_CHARS) -> str:
+    """Render structuredContent as indented key: value lines, bounded by depth and character count."""
+    lines: list[str] = []
+    used = 0
+    truncated = False
+
+    def emit(line: str) -> bool:
+        nonlocal used, truncated
+        cost = len(line) + (1 if lines else 0)
+        if used + cost > max_chars:
+            truncated = True
+            return False
+        lines.append(line)
+        used += cost
+        return True
+
+    def walk(node: Any, indent: int, depth: int) -> bool:
+        pad = "  " * indent
+        if depth > max_depth:
+            return emit(f"{pad}... (truncated)")
+        if isinstance(node, dict):
+            if not node:
+                return emit(f"{pad}(empty)")
+            for k, v in node.items():
+                if isinstance(v, (dict, list)):
+                    if not v:
+                        if not emit(f"{pad}{k}: {'{}' if isinstance(v, dict) else '[]'}"):
+                            return False
+                    elif not emit(f"{pad}{k}:") or not walk(v, indent + 1, depth + 1):
+                        return False
+                else:
+                    if not emit(f"{pad}{k}: {_format_scalar(v)}"):
+                        return False
+            return True
+        if isinstance(node, list):
+            for item in node:
+                if isinstance(item, (dict, list)):
+                    if not emit(f"{pad}-") or not walk(item, indent + 1, depth + 1):
+                        return False
+                else:
+                    if not emit(f"{pad}- {_format_scalar(item)}"):
+                        return False
+            return True
+        return emit(f"{pad}{_format_scalar(node)}")
+
+    walk(value, 0, 0)
+    if truncated:
+        lines.append("... (truncated)")
+    return "\n".join(lines)
+
+
+def _format_tool_result(result: dict) -> tuple[str, list[dict[str, str]]]:
+    """Extract readable text and resource links from an MCP tools/call result."""
+    parts: list[str] = []
+    links: list[dict[str, str]] = []
+    has_text = False
+    for item in result.get("content") or []:
+        if not isinstance(item, dict):
+            continue
+        kind = item.get("type")
+        if kind == "text" and isinstance(item.get("text"), str):
+            has_text = True
+            parts.append(item["text"])
+        elif kind == "resource":
+            resource = item.get("resource")
+            if isinstance(resource, dict) and isinstance(resource.get("text"), str):
+                uri = str(resource.get("uri") or "")
+                parts.append(f"## {uri}\n{resource['text']}" if uri else resource["text"])
+        elif kind == "resource_link":
+            uri = str(item.get("uri") or "")
+            if uri:
+                name = str(item.get("title") or item.get("name") or "")
+                parts.append(f"- {name} ({uri})" if name else f"- {uri}")
+                links.append({"uri": uri, "name": str(item.get("name") or ""), "title": str(item.get("title") or "")})
+    if not has_text and result.get("structuredContent") is not None:
+        formatted = _format_structured(result["structuredContent"])
+        if formatted:
+            parts.append(formatted)
+    return "\n".join(parts), links
