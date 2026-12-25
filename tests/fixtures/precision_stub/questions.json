@@ -1,0 +1,85 @@
+[
+  {
+    "question": "What is the annual list price per Standard seat?",
+    "expected": "The annual list price is €450 per seat.",
+    "numbers": [450],
+    "source": [{"file": "northstar-pricing.md"}],
+    "kind": "lookup",
+    "follows": null
+  },
+  {
+    "question": "What is the annual list cost for 50 Standard seats?",
+    "expected": "The annual list cost is €22,500.",
+    "numbers": [22500],
+    "source": [{"file": "northstar-pricing.md"}],
+    "kind": "calculation",
+    "follows": null
+  },
+  {
+    "question": "What is that annual cost per month on average?",
+    "expected": "That is €1,875 per month on average.",
+    "numbers": [1875],
+    "source": [{"file": "northstar-pricing.md"}],
+    "kind": "follow_up",
+    "follows": "What is the annual list cost for 50 Standard seats?"
+  },
+  {
+    "question": "And what would the monthly equivalent be for half as many seats?",
+    "expected": "For 25 seats, the monthly equivalent is €937.50.",
+    "numbers": [25, 937.5],
+    "source": [{"file": "northstar-pricing.md"}],
+    "kind": "follow_up",
+    "follows": "What is that annual cost per month on average?"
+  },
+  {
+    "question": "How long is the Standard subscription warranty?",
+    "expected": "The documents do not specify a warranty period.",
+    "numbers": [],
+    "source": [],
+    "kind": "not_in_docs",
+    "follows": null
+  },
+  {
+    "question": "What is the current Standard onboarding policy, and what earlier value did it replace?",
+    "expected": "The current policy is 10 business days, replacing the earlier 5-business-day policy.",
+    "numbers": [10, 5],
+    "source": [
+      {"file": "northstar-product.md"},
+      {"file": "northstar-proposal.md"}
+    ],
+    "kind": "conflict",
+    "follows": null
+  },
+  {
+    "question": "Does the Standard plan include 24/7 phone support?",
+    "expected": "No. 24/7 phone support is included only with Enterprise.",
+    "numbers": [24, 7],
+    "source": [{"file": "northstar-product.md"}],
+    "kind": "near_miss",
+    "follows": null
+  },
+  {
+    "question": "What export format is included with Standard?",
+    "expected": "Standard includes CSV exports.",
+    "numbers": [],
+    "source": [{"file": "northstar-product.md"}],
+    "kind": "lookup",
+    "follows": null
+  },
+  {
+    "question": "What is the annual list cost for 20 Standard seats?",
+    "expected": "The annual list cost is €9,000.",
+    "numbers": [9000],
+    "source": [{"file": "northstar-pricing.md"}],
+    "kind": "calculation",
+    "follows": null
+  },
+  {
+    "question": "How long is the Standard trial?",
+    "expected": "The Standard trial lasts 30 days.",
+    "numbers": [30],
+    "source": [{"file": "northstar-product.md"}],
+    "kind": "lookup",
+    "follows": null
+  }
+]
